@@ -412,15 +412,18 @@ fn configure_autologin(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
             let desktop_key = doc
                 .as_ref()
                 .and_then(|d| d.get("desktop").and_then(|v| v.as_str()).map(str::to_string));
-            // Honor a manifest `login.tuigreet_theme` here too (the greeter still
-            // shows for re-logins even with autologin), else the project default.
-            let theme = doc
-                .as_ref()
-                .and_then(|d| d.get("login"))
-                .and_then(|l| l.get("tuigreet_theme"))
-                .and_then(|v| v.as_str())
-                .unwrap_or(crate::desktop::TUIGREET_THEME)
-                .to_string();
+            // Honor a manifest `login.tuigreet_theme` / `login.greeter_command`
+            // here too (the greeter still shows for re-logins even with
+            // autologin), else the project default.
+            let login_str = |key: &str| {
+                doc.as_ref()
+                    .and_then(|d| d.get("login"))
+                    .and_then(|l| l.get(key))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            };
+            let theme = login_str("tuigreet_theme");
+            let greeter = login_str("greeter_command");
             let session_exec = desktop_key
                 .as_deref()
                 .and_then(crate::desktop::recipe)
@@ -428,8 +431,10 @@ fn configure_autologin(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
                 .filter(|s| !s.is_empty());
             match session_exec {
                 Some(cmd) => {
+                    let greeter_cmd =
+                        crate::desktop::greetd_command(greeter.as_deref(), theme.as_deref(), cmd);
                     let toml = format!(
-                        "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"tuigreet --time --remember --theme '{theme}' --cmd {cmd}\"\nuser = \"greeter\"\n\n[initial_session]\ncommand = \"{cmd}\"\nuser = \"{user}\"\n"
+                        "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{greeter_cmd}\"\nuser = \"greeter\"\n\n[initial_session]\ncommand = \"{cmd}\"\nuser = \"{user}\"\n"
                     );
                     ctx.write_root("/mnt/etc/greetd/config.toml", &toml)?;
                 }
