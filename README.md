@@ -91,6 +91,9 @@ scripts/vm-test.sh --bios       # legacy BIOS
    (`git show main:src/bin/manifest-gui/main.rs`).
 5. **System Snapshots, packaging, the marketplace.**
 
+How Manifest OS's own screens look, and why they stay plain, is in
+[docs/design.md](docs/design.md).
+
 The engine gaps this branch has found so far are tracked in
 [HANDOFF.md](HANDOFF.md#engine-gaps-found-by-the-rewrite).
 
