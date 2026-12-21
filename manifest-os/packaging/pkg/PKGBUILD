@@ -1,0 +1,96 @@
+# Maintainer: Matthew McCabe <matthew.mccabe816@gmail.com>
+#
+# Split PKGBUILD for the Manifest OS components. One source tarball (created
+# by `git archive` of the whole workspace — see packaging/README.md), one cargo
+# build, four packages. The tarball holds both projects: manifest/ (the engine)
+# and manifest-os/ (the installer and apps). Once they're separate repositories
+# this takes two sources instead.
+#
+#   manifest-os           the engine CLI (usr/bin/manifest) + the installer CLI
+#                         (usr/bin/manifest-os)
+#   manifest-os-gui       the graphical installer + System Snapshots app
+#   manifest-os-plugins   the bundled plugins (docker/tailscale/ollama/k3s/steam)
+#   manifest-os-examples  the flagship + reference example manifests
+#
+# Versioning: pass MANIFEST_PKGVER in the environment to override (the repo
+# build script sets it); defaults to the Cargo.toml version.
+
+pkgbase=manifest-os
+pkgname=(manifest-os manifest-os-gui manifest-os-plugins manifest-os-examples)
+pkgver="${MANIFEST_PKGVER:-0.1.0}"
+pkgrel=73
+pkgdesc="Declare a complete Arch system in one manifest.json and reproduce it anywhere"
+arch=('x86_64')
+url="https://github.com/thanthal1/manifest-os"
+license=('MIT')
+makedepends=('rust' 'cargo' 'gtk4' 'libadwaita')
+options=('!debug')
+source=("$pkgbase-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgbase-$pkgver"
+    cargo build --release --locked --workspace --features manifest-os/gui
+}
+
+package_manifest-os() {
+    pkgdesc="Manifest OS engine + CLI: install/verify/export/diff/sync/reconfigure/rollback, and the installer CLI"
+    depends=('git' 'sudo')
+    optdepends=('flatpak: for the manifest flatpak block'
+                'manifest-os-plugins: bundled plugin blocks (docker, tailscale, ollama, ...)'
+                'manifest-os-examples: example manifests')
+    cd "$pkgbase-$pkgver"
+    install -Dm755 target/release/manifest "$pkgdir/usr/bin/manifest"
+    # The installer's own CLI (`manifest-os tui` / `manifest-os provision`) —
+    # these used to be `manifest` subcommands, so keep shipping them here.
+    install -Dm755 target/release/manifest-os "$pkgdir/usr/bin/manifest-os"
+    # Package-owned package-tracking hook, pointing at the packaged binary — so
+    # it's always correct after upgrades (no dependence on /usr/local/bin).
+    install -Dm644 manifest/data/alpm-hooks/95-manifest-export.hook \
+        "$pkgdir/usr/share/libalpm/hooks/95-manifest-export.hook"
+    # Same deal for the version-snapshot hook: package-owned means it always
+    # points at /usr/bin/manifest, instead of at wherever the binary happened to
+    # live when tracking was first enabled (which the install then deletes).
+    install -Dm644 manifest/data/alpm-hooks/96-manifest-versions.hook \
+        "$pkgdir/usr/share/libalpm/hooks/96-manifest-versions.hook"
+    # Keeps the generated shell integration (command-not-found) and the
+    # file-manager handlers current on every upgrade — no manual re-run.
+    install -Dm644 manifest/data/alpm-hooks/96-manifest-integration.hook \
+        "$pkgdir/usr/share/libalpm/hooks/96-manifest-integration.hook"
+}
+
+package_manifest-os-gui() {
+    pkgdesc="Manifest OS graphical installer and the System Snapshots desktop app"
+    depends=('manifest-os' 'gtk4' 'libadwaita')
+    cd "$pkgbase-$pkgver"
+    install -Dm755 target/release/manifest-gui "$pkgdir/usr/bin/manifest-gui"
+    install -Dm755 target/release/manifest-center "$pkgdir/usr/bin/manifest-center"
+    # Desktop launcher + icon, pointing at the packaged binary.
+    install -Dm644 manifest-os/packaging/pkg/os.manifest.Snapshots.desktop \
+        "$pkgdir/usr/share/applications/os.manifest.Snapshots.desktop"
+    install -Dm644 manifest-os/assets/os.manifest.Snapshots.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/os.manifest.Snapshots.svg"
+}
+
+package_manifest-os-plugins() {
+    pkgdesc="Bundled Manifest OS plugins: new manifest blocks (docker, tailscale, ollama, k3s, steam)"
+    arch=('any')
+    depends=('manifest-os')
+    cd "$pkgbase-$pkgver"
+    for p in manifest/plugins/*.json; do
+        install -Dm644 "$p" "$pkgdir/usr/share/manifest-os/plugins/$(basename "$p")"
+    done
+}
+
+package_manifest-os-examples() {
+    pkgdesc="Manifest OS example manifests: the four flagship desktops + feature demos"
+    arch=('any')
+    depends=('manifest-os')
+    cd "$pkgbase-$pkgver"
+    for m in manifest/examples/*.json; do
+        install -Dm644 "$m" "$pkgdir/usr/share/manifest-os/examples/$(basename "$m")"
+    done
+    for m in manifest/examples/reference/*.json; do
+        install -Dm644 "$m" "$pkgdir/usr/share/manifest-os/examples/reference/$(basename "$m")"
+    done
+}

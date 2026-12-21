@@ -1,0 +1,55 @@
+[package]
+name = "manifest-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "manifest-os"
+description = "The Manifest OS metadistribution: an installer and live ISO that build a whole system from a manifest."
+repository = "https://github.com/manifest-os/manifest-os"
+
+[lib]
+name = "manifest_os"
+path = "src/lib.rs"
+
+# The installer's command line: the text TUI and the headless `provision`.
+[[bin]]
+name = "manifest-os"
+path = "src/main.rs"
+
+# The graphical installer — a second front-end over the same installer. Gated
+# behind the `gui` feature so the CLI builds without the GTK toolchain; the ISO
+# build compiles with `--features gui`.
+[[bin]]
+name = "manifest-gui"
+path = "src/bin/manifest-gui/main.rs"
+required-features = ["gui"]
+
+# System Snapshots — the friendly desktop app for the installed system: save
+# restore points, go back to an earlier one, apply a shared setup. Same GTK
+# stack as the installer, gated behind the `gui` feature.
+[[bin]]
+name = "manifest-center"
+path = "src/bin/manifest-center/main.rs"
+required-features = ["gui"]
+
+[features]
+gui = ["dep:gtk4", "dep:libadwaita", "dep:flate2"]
+
+[dependencies]
+# The engine. In this workspace it's a path dependency; once the projects live
+# in separate repositories this becomes a git dependency pinned to a tag.
+manifest = { path = "../manifest" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+ratatui = "0.29"
+crossterm = "0.28"
+# v4_10 enables gtk::FileDialog (the modern async file picker) used by the
+# System Snapshots app; libadwaita v1_4 enables MessageDialog / ToolbarView /
+# ViewStack. Arch's system libs are far newer, so these are safe to require.
+gtk4 = { version = "0.9", optional = true, features = ["v4_10"] }
+libadwaita = { version = "0.7", optional = true, features = ["v1_4"] }
+# Decompresses the installer's non-English UI language catalogs on demand.
+# rust_backend avoids a system zlib dependency on the live ISO's build.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
