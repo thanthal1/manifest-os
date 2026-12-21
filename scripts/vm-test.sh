@@ -14,7 +14,7 @@
 #   --no-build      reuse the newest ISO in iso/out/
 #   --manifest FILE install FILE instead of the test manifest. It must report
 #                   like scripts/vm-test/manifest.json does for step 3 to pass.
-#   --keep          keep the VM disk image afterwards
+#   --keep          keep the VM disk image afterwards; open it with scripts/vm-open.sh
 #
 # Results, serial logs and (with --keep) the disk go to
 # audit-results/vm-test-<time>-<firmware>/. Needs qemu with KVM, bsdtar and
