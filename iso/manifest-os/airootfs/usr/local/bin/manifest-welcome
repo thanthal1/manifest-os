@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Manifest OS first-boot welcome.
 #
-# Placeholder for the full Ratatui TUI. It already does the parts that can't be
-# baked into a manifest — bringing the network up (incl. WiFi via iwd) — then
-# points at the install flow. Disk partitioning + catalog browsing land in the
-# real TUI.
+# Brings the network up (incl. Wi-Fi via iwd), then shows how to install with
+# `manifest-os provision`. The guided installers come back later in the rewrite.
 set -uo pipefail
 
 c_reset=$'\e[0m'; c_accent=$'\e[38;5;141m'; c_dim=$'\e[2m'; c_ok=$'\e[38;5;114m'; c_warn=$'\e[38;5;215m'
@@ -51,7 +49,7 @@ connect_wifi() {
 }
 
 step_network() {
-    echo "  [1/4] Network"
+    echo "  Network"
     if online; then
         echo "      ${c_ok}connected${c_reset}"
         return
@@ -69,13 +67,10 @@ step_network() {
 main() {
     banner
     step_network
-    echo "  [2/4] Disk        ${c_dim}(guided partitioning — in the full TUI)${c_reset}"
-    echo "  [3/4] Manifest    ${c_dim}browse catalog / enter URL / load from USB${c_reset}"
-    echo "  [4/4] Install"
-    echo
-    echo "  Until the guided TUI lands, install directly:"
-    echo "      ${c_accent}manifest install <file-or-url> --answers answers.json${c_reset}"
-    echo "      ${c_accent}manifest desktops${c_reset}   ${c_dim}# list supported desktops${c_reset}"
+    echo "  Install (ERASES the disk; the result is Bedrock Linux):"
+    echo "      ${c_accent}manifest-os provision <manifest> --disk /dev/sdX --user NAME --password PW${c_reset}"
+    echo "  ${c_dim}<manifest> is a path, a URL, or one of: $(ls /usr/share/manifest-os/examples 2>/dev/null | sed -n 's/\.json$//p' | paste -sd' ')${c_reset}"
+    echo "      ${c_accent}lsblk${c_reset}   ${c_dim}# find the disk${c_reset}"
     echo
     echo "  ${c_dim}Dropping to a shell.${c_reset}"
     echo

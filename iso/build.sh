@@ -60,44 +60,54 @@ echo "iso_label: $iso_label (${#iso_label}/11 chars — survives a FAT32 extract
 
 # Bake the freshly-built binaries into the live filesystem: the `manifest`
 # engine (the installer copies it into every new system and runs it there) and
-# `manifest-os`, the installer's own command line (text TUI + headless provision).
+# `manifest-os`, the installer's own command line.
 for name in manifest manifest-os; do
     bin="$target/release/$name"
     [[ -x "$bin" ]] || bin="$repo/dist/$name"
     if [[ ! -x "$bin" ]]; then
-        echo "no $name binary found (build with: cargo build --release --features manifest-os/gui -p manifest-os -p manifest)" >&2
+        echo "no $name binary found (build with: cargo build --release -p manifest-os -p manifest)" >&2
         exit 1
     fi
     install -Dm755 "$bin" "$profile/airootfs/usr/local/bin/$name"
     echo "baked in: $bin"
 done
 
-# Bake the graphical installer too (built with --features manifest-os/gui).
-# If it's missing, the live session falls back to the text installer.
-gui="$target/release/manifest-gui"
-[[ -x "$gui" ]] || gui="$repo/dist/manifest-gui"
-if [[ -x "$gui" ]]; then
-    install -Dm755 "$gui" "$profile/airootfs/usr/local/bin/manifest-gui"
-    echo "baked in: $gui"
-else
-    echo "WARNING: manifest-gui not found — build it with 'cargo build --release --features manifest-os/gui -p manifest-os -p manifest';" >&2
-    echo "         the ISO will boot straight to the text installer." >&2
+# Bake in Bedrock Linux's installer, which converts each new install into
+# Bedrock (src/bedrock.rs). It is GPL-2.0 and never vendored here: the pinned
+# release is downloaded at build time and checked against iso/bedrock.sha256.
+# The first build with no pin records one (trust on first use) — review and
+# commit that file, and bump it together with VERSION in src/bedrock.rs.
+bedrock_version="$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/bedrock.rs")"
+if [[ -z $bedrock_version ]]; then
+    echo "couldn't read the Bedrock VERSION from src/bedrock.rs" >&2
+    exit 1
 fi
-
-# Bake the System Snapshots app (also --features gui). The installer's
-# stage_desktop_app looks for `manifest-center` NEXT TO the running binary on
-# the live ISO and silently skips the app when absent — so forgetting this
-# means every installed desktop quietly lacks its settings/snapshots GUI.
-center="$target/release/manifest-center"
-[[ -x "$center" ]] || center="$repo/dist/manifest-center"
-if [[ -x "$center" ]]; then
-    install -Dm755 "$center" "$profile/airootfs/usr/local/bin/manifest-center"
-    echo "baked in: $center"
-else
-    echo "WARNING: manifest-center not found — installed systems won't get the System Snapshots app." >&2
+bedrock_cache="$here/cache/bedrock-linux-$bedrock_version-x86_64.sh"
+bedrock_pin="$here/bedrock.sha256"
+if [[ ! -s $bedrock_cache ]]; then
+    mkdir -p "$here/cache"
+    curl -fL --retry 3 -o "$bedrock_cache.part" \
+        "https://github.com/bedrocklinux/bedrocklinux-userland/releases/download/$bedrock_version/bedrock-linux-$bedrock_version-x86_64.sh"
+    mv "$bedrock_cache.part" "$bedrock_cache"
 fi
+bedrock_sum="$(sha256sum "$bedrock_cache" | cut -d' ' -f1)"
+if [[ -s $bedrock_pin ]]; then
+    read -r pinned_sum pinned_name < "$bedrock_pin"
+    if [[ $pinned_name != "bedrock-linux-$bedrock_version-x86_64.sh" || $pinned_sum != "$bedrock_sum" ]]; then
+        echo "Bedrock installer doesn't match iso/bedrock.sha256:" >&2
+        echo "  pinned: $pinned_sum $pinned_name" >&2
+        echo "  got:    $bedrock_sum bedrock-linux-$bedrock_version-x86_64.sh" >&2
+        echo "If you bumped VERSION, delete iso/bedrock.sha256 to record the new one." >&2
+        exit 1
+    fi
+else
+    printf '%s bedrock-linux-%s-x86_64.sh\n' "$bedrock_sum" "$bedrock_version" > "$bedrock_pin"
+    echo "NOTE: recorded the Bedrock $bedrock_version checksum in iso/bedrock.sha256 — review and commit it." >&2
+fi
+install -Dm755 "$bedrock_cache" "$profile/airootfs/usr/share/manifest-os/bedrock/bedrock-linux-x86_64.sh"
+echo "baked in: Bedrock Linux $bedrock_version installer ($bedrock_sum)"
 
-# Ship the example manifests so the TUI can list and install them by name.
+# Ship the example manifests so `manifest-os provision` can install them by name.
 # Clean the bundle dir FIRST: install(1) only ever *adds* files, so without
 # this the airootfs accumulates every example ever shipped — stale ones then
 # show up in the installer picker even after they're removed from examples/.

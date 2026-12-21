@@ -47,6 +47,8 @@ vendor-archiso/
 # ISO build artifacts
 /iso/work/
 /iso/out/
+/iso/cache/
+/iso/manifest-os/airootfs/usr/share/manifest-os/bedrock/
 /iso/manifest-os/airootfs/usr/local/bin/manifest
 /iso/manifest-os/airootfs/usr/local/bin/manifest-os
 

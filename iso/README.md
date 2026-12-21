@@ -14,12 +14,12 @@ package repo.
 - `manifest-os/packages.x86_64` — packages baked into the live system (Arch's
   releng set + our additions). WiFi is handled by `iwd`, already included.
 - `manifest-os/airootfs/` — the live filesystem overlay:
-  - `usr/local/bin/manifest`, `manifest-os`, `manifest-gui`, `manifest-center`
-    — the engine CLI, the installer CLI and the two GTK apps, **baked in at
-    build time** by `build.sh` (not committed)
-  - `root/.zlogin` — boots straight into the **graphical installer**
-    (`manifest-gui` under `cage`/`seatd`, software-render fallback), with the
-    text TUI (`manifest-os tui`) as the fallback path
+  - `usr/local/bin/manifest` and `manifest-os` — the engine CLI and the
+    installer CLI, **baked in at build time** by `build.sh` (not committed)
+  - `usr/share/manifest-os/bedrock/` — Bedrock Linux's installer script, which
+    turns each new install into Bedrock; downloaded at build time
+  - `root/.zlogin` — runs `manifest-welcome` on the first console: it brings the
+    network up and shows the `manifest-os provision` command
   - example manifests staged under `usr/share/manifest-os/examples`
 
 ## Building (on an Arch host / the VM, as root)
@@ -29,30 +29,38 @@ checkout of [`manifest`](https://github.com/thanthal1/manifest) — by default a
 sibling clone (`../manifest`), or wherever `MANIFEST_SRC` points.
 
 ```bash
-cargo build --release --features manifest-os/gui -p manifest-os -p manifest   # CLIs + GTK apps
-sudo ./iso/build.sh                    # mkarchiso -> iso/out/manifestos-*.iso
+cargo build --release -p manifest-os -p manifest   # both CLIs
+sudo ./iso/build.sh                                # mkarchiso -> iso/out/manifestos-*.iso
 ```
 
-`--features manifest-os/gui` is required, and `-p manifest` builds the engine's own
-binary — `build.sh` bakes all four binaries and skips the
-desktop app if it isn't next to the CLI. `mkarchiso` needs Arch + root + the
-`archiso` package — it can't run on Windows. Build it in the `manifest-build`
-VM, then boot the resulting ISO. `build.sh` also repairs the Windows-checkout
-hazards (mangled systemd symlinks, CRLF) — see HANDOFF's Gotchas.
+`-p manifest` builds the engine's own binary, which the installer copies into
+every new system. `mkarchiso` needs Arch + root + the `archiso` package. Build it
+in the `manifest-build` VM, then boot the resulting ISO. `build.sh` also repairs
+the Windows-checkout hazards (mangled systemd symlinks, CRLF) — see HANDOFF's
+Gotchas.
 
-## The install flow (implemented)
+### The Bedrock installer and its checksum
 
-The live image boots into the guided installer, which owns the parts that can't
-live in a manifest — then hands off to `manifest install` for the declarative
-part:
+Bedrock's userland is GPL-2.0, so it's never committed here. `build.sh` downloads
+the release named by `VERSION` in [`src/bedrock.rs`](../src/bedrock.rs) from
+Bedrock's GitHub releases into `iso/cache/`, and checks it against
+`iso/bedrock.sha256`. The first build without that file records
+the checksum (trust on first use). Review it and commit it. To move to a new
+Bedrock release, bump `VERSION` and delete `bedrock.sha256`.
 
-1. **Network** — wired + WiFi join (`iwd`, with rfkill-unblock)
-2. **Disk** — blank-disk erase, alongside-Windows dual-boot, or LUKS/LVM/RAID;
-   filesystem + swap
-3. **Manifest** — pick a bundled example, enter a URL, or load from USB
-4. **Install** — run the survey/settings, then `manifest install` into the new
-   root, set up users + bootloader, and reboot
+## The install flow
 
-`manifest-os provision` is the same flow, unattended/headless (scriptable for CI).
+`manifest-os provision <manifest> --disk /dev/sdX --user NAME --password PW`:
+
+1. **Live environment** — internet check, clock, mirrors, keyring; the manifest
+   and the Bedrock installer are checked before the disk is touched
+2. **Disk** — erase it: an ESP plus an ext4 root on UEFI, one ext4 root on BIOS
+3. **Base** — `pacstrap` a minimal Arch
+4. **Manifest** — the account, hostname and a default GRUB bootloader are
+   written into the manifest as fields, then `manifest install` runs inside the
+   new root
+5. **Bedrock** — the finished root is hijacked into Bedrock Linux (the Arch
+   install becomes the `arch` stratum); the first boot completes the conversion
+6. **Boot order** — on UEFI, the new system becomes the default boot entry
 
 [archiso]: https://gitlab.archlinux.org/archlinux/archiso

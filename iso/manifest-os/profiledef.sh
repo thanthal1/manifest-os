@@ -31,6 +31,5 @@ file_permissions=(
   ["/usr/local/bin/livecd-sound"]="0:0:755"
   ["/usr/local/bin/manifest"]="0:0:755"
   ["/usr/local/bin/manifest-os"]="0:0:755"
-  ["/usr/local/bin/manifest-gui"]="0:0:755"
   ["/usr/local/bin/manifest-welcome"]="0:0:755"
 )

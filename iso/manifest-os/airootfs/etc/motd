@@ -1,10 +1,11 @@
 Welcome to Manifest OS — Declare it. Share it. Deploy it.
 
-The installer starts automatically on the main screen. If you are at this
-shell, you can relaunch it at any time:
+This is the Bedrock rewrite of Manifest OS. Install with:
 
-    manifest-gui      graphical installer
-    manifest-os tui   text installer (low-memory / no GPU)
+    manifest-os provision <manifest> --disk /dev/sdX --user NAME --password PW
+
+It ERASES the disk, installs Arch, applies the manifest, and converts the
+result to Bedrock Linux. Bundled manifests: ls /usr/share/manifest-os/examples
 
 Networking: wired and Wi-Fi connections using DHCP come up automatically.
 For Wi-Fi, authenticate with the iwctl utility; for mobile broadband (WWAN)

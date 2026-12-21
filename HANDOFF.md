@@ -4,6 +4,12 @@
 > Snapshot for picking this project up cold. Last updated 2026-07-25.
 > Repo: https://github.com/thanthal1/manifest-os
 
+> **On the `bedrock` branch:** this file still maps `main`, the working
+> Arch-based release, because that's what the rewrite ports from. The rewrite's
+> own status is in [README.md](README.md#where-the-rewrite-is). The engine gaps
+> it has found are below, under [Engine gaps found by the
+> rewrite](#engine-gaps-found-by-the-rewrite).
+
 ## What this is
 
 **Manifest OS, the metadistribution.** A bootable Arch-derived live ISO whose
@@ -78,6 +84,19 @@ the installer only writing the field into the staged manifest:
 | `enable_dual_boot` (os-prober) | a `boot` option |
 
 When you touch one of these, move it into the engine instead of extending it here.
+
+### Engine gaps found by the rewrite
+
+Each gap is something the `bedrock` branch needed that a manifest can't say yet.
+Per the build philosophy, each gets fixed in [`manifest`](https://github.com/thanthal1/manifest),
+not worked around here.
+
+| Gap | What happens until it's fixed | What the engine needs |
+|---|---|---|
+| **The primary user.** Manifests hardcode their user's name in `files` paths and owners (`/home/alice/…`, `alice:alice`). | The installer renames the user by rewriting those paths (`repoint_home` in `src/installer.rs`). | A way for a manifest to say "the primary user" and "their home", so a user can be renamed with one field. |
+| **Bedrock's own settings.** `/bedrock/etc/bedrock.conf` (the boot-time init menu and its timeout, the default init, and more) is part of what the installed system is. | Installed systems keep Bedrock's shipped defaults, including the init menu on every boot. The engine runs before the hijack, so the file doesn't exist yet when it runs. | A `bedrock` block the engine applies on a Bedrock system, and a way to apply it after the hijack (on first boot, or a `manifest sync`). |
+| **Strata on Bedrock.** The engine's `strata` block builds its own chroots under `/strata`. | A manifest with `strata` on a Bedrock install gets the engine's chroots beside Bedrock's strata. | A Bedrock backend for `strata` that uses `brl fetch` and Bedrock's strata. |
+| **Secrets in the manifest.** The account password travels inside the staged manifest. | The staged manifest is `root:installer 0640` during the install and the password is blanked afterwards. | A user `password` that can come from a survey `secret` (kept only in the answers file, which is deleted). |
 
 ## Repo layout
 
@@ -745,7 +764,7 @@ the always-on ISO builder + package cache; ephemeral `review-*`/`audit-*`/
 1. `cargo build --bin manifest && cargo test --lib && cargo clippy` — and for
    anything generating shell, pipe it through `sh -n`:
    `./target/debug/manifest __script <name> | sh -n`.
-2. Bump `pkgrel` in [`packaging/pkg/PKGBUILD`](packaging/pkg/PKGBUILD), commit,
+2. Bump `pkgrel` in [`packaging/pkg/PKGBUILD`](https://github.com/thanthal1/manifest-os/blob/main/packaging/pkg/PKGBUILD), commit,
    push (work happens **on `main`**).
 3. Build the packages on Arch (natively on the new machine; historically in the
    `manifest-build` VM). Source tarball from `git archive`, **not** the working
@@ -769,10 +788,10 @@ the always-on ISO builder + package cache; ephemeral `review-*`/`audit-*`/
 
 ## Known gaps / next steps
 
-- **Marketplace review pipeline** ([`marketplace/`](marketplace/)): scanner +
+- **Marketplace review pipeline** ([`marketplace/`](https://github.com/thanthal1/manifest-os/tree/main/marketplace)): scanner +
   web UI + package cache are **done + verified**; the live **`server.py`** (UI →
   boot a VM → test with the cache) is a **WIP draft, unverified** — pick-up list
-  in [`marketplace/SERVER-TODO.md`](marketplace/SERVER-TODO.md). Still to build:
+  in [`marketplace/SERVER-TODO.md`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/SERVER-TODO.md). Still to build:
   stage-2 behavioural capture (outbound conns / listeners / fs-diff), resource
   pinning + manifest signing at approval.
 - ~~**Android/Waydroid**~~ — **done** (0.1.0-40), confirmed on real HW. Image

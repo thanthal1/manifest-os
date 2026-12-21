@@ -1,11 +1,14 @@
-//! Manifest OS — the metadistribution built on the `manifest` engine.
+//! Manifest OS: a metadistribution built on the `manifest` engine, with
+//! Bedrock Linux as its base.
 //!
-//! This crate owns what a manifest deliberately doesn't: the disk, the base
-//! system and the first boot. Each front-end (the Ratatui TUI, the GTK GUI and
-//! headless `manifest-os provision`) collects a [`probe::InstallPlan`] and calls
-//! [`installer::execute`], which partitions, bootstraps a base and then runs
-//! `manifest install` inside the new root. Everything after that is the engine's.
+//! This crate owns only what a manifest can't: the disk, bringing up the base
+//! system, and the boot order. [`installer::execute`] takes an
+//! [`plan::InstallPlan`] (a disk and a manifest), partitions and formats the
+//! disk, bootstraps Arch, writes the person's choices into the manifest, runs
+//! `manifest install` inside the new root, and finally converts that root into
+//! Bedrock Linux ([`bedrock`]). Everything about what the installed system *is*
+//! comes from the manifest.
 
+pub mod bedrock;
 pub mod installer;
-pub mod probe;
-pub mod tui;
+pub mod plan;
