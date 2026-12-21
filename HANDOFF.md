@@ -26,6 +26,59 @@ Most of the feature notes below are about the engine; its source lives there.
 Not a fork of Arch — a derivative distro (like CachyOS/EndeavourOS): archiso +
 our package selection + our tools.
 
+## Build philosophy: fix the engine, not the OS
+
+Manifest OS is built *with* `manifest`, and it's the engine's stress test. When
+Manifest OS needs something a manifest can't express, the fix goes into the
+engine: a new field, a better step, a bug fixed there. Never a workaround here.
+
+This is the rule everything else follows, because drifting from it breaks the
+whole idea. Each workaround in the installer hides a gap that the next manifest
+author falls into. And once the OS stops depending on the engine for something,
+the engine stops being tested on it.
+
+**What belongs in Manifest OS, and nothing else:**
+
+- the disk: partitioning, filesystems, encryption, LVM/RAID, swap partitions,
+  mounting
+- bringing up the base system the engine runs in (`pacstrap` today), and the
+  firmware boot order
+- the live environment: the ISO, network bring-up, mirrors, the clock, the
+  keyring
+- front-ends that collect choices: the TUI, the GUI, `provision`, System
+  Snapshots
+- distribution: packaging, signing, the marketplace
+
+**Everything about what the installed system *is*** (packages, drivers, users,
+services, login, branding, settings) is a manifest's job. An installer choice
+becomes a manifest field that the engine applies, not a command the installer
+runs itself. `apply_system_overrides`, `personalize_manifest` and
+`ensure_boot_block` already work this way: they write the chosen timezone,
+account and bootloader into the staged manifest before `manifest install` runs.
+
+**The test for any change here:** could a manifest say this? If yes, it goes
+into the engine first, and this repo picks it up with `cargo update -p manifest`.
+
+### Known drift: installer steps that should be manifest fields
+
+These `installer.rs` steps run after `manifest install` and set up the installed
+system themselves. Each one should become something the manifest declares, with
+the installer only writing the field into the staged manifest:
+
+| Step | Should become |
+|---|---|
+| `create_account`, `create_extra_users`, `configure_root_password` | `users` (passwords included), filled in by the installer. `personalize_manifest` already renames the primary user. |
+| `install_nvidia_driver`, `install_printing` | `packages` + `services`, or a `detect`/`conditional` rule for NVIDIA |
+| `configure_autologin` | a `login` field |
+| `run_post_install_script` | `post_install` |
+| `brand_system` (os-release, logo, fastfetch config) | `files` in a Manifest OS base manifest |
+| `enable_emergency_recovery` | `files` / `snippets` |
+| `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
+| `stage_desktop_app`, `configure_updates` | packages from the Manifest OS repo, declared through `repos` |
+| `enable_dual_boot` (os-prober) | a `boot` option |
+
+When you touch one of these, move it into the engine instead of extending it here.
+
 ## Repo layout
 
 ```

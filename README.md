@@ -16,6 +16,43 @@ manifest-os provision ./my-setup.json --disk /dev/sda   # or boot the ISO
 This project owns what a manifest deliberately doesn't: the disk, the base
 system, the first boot, and the apps that sit on top of an installed system.
 
+## Build philosophy: fix the engine, not the OS
+
+Manifest OS is built *with* `manifest`, and it's the engine's stress test. When
+Manifest OS needs something a manifest can't express, the fix goes into the
+engine: a new field, a better step, a bug fixed there. Never a workaround here.
+
+This is the rule everything else follows, because drifting from it breaks the
+whole idea. Each workaround in the installer hides a gap that the next manifest
+author falls into. And once the OS stops depending on the engine for something,
+the engine stops being tested on it.
+
+**What belongs in Manifest OS, and nothing else:**
+
+- the disk: partitioning, filesystems, encryption, LVM/RAID, swap partitions,
+  mounting
+- bringing up the base system the engine runs in (`pacstrap` today), and the
+  firmware boot order
+- the live environment: the ISO, network bring-up, mirrors, the clock, the
+  keyring
+- front-ends that collect choices: the TUI, the GUI, `provision`, System
+  Snapshots
+- distribution: packaging, signing, the marketplace
+
+**Everything about what the installed system *is*** (packages, drivers, users,
+services, login, branding, settings) is a manifest's job. An installer choice
+becomes a manifest field that the engine applies, not a command the installer
+runs itself. `apply_system_overrides`, `personalize_manifest` and
+`ensure_boot_block` already work this way: they write the chosen timezone,
+account and bootloader into the staged manifest before `manifest install` runs.
+
+**The test for any change here:** could a manifest say this? If yes, it goes
+into the engine first, and this repo picks it up with `cargo update -p manifest`.
+
+The steps that don't follow this yet are listed in [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).
+
+## What's here
+
 | Part | What it is |
 |---|---|
 | [`src/installer.rs`](src/installer.rs), [`src/probe.rs`](src/probe.rs) | partition → format → mount → bootstrap a base → `manifest install` |
