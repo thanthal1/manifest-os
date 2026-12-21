@@ -6,24 +6,22 @@
 
 ## What this is
 
-Two projects in one Cargo workspace, split on 2026-12-21 so the engine stops
-being tied to one distro. Dependencies go one way only: `manifest-os` →
-`manifest`. Each top-level folder is laid out to become its own repository
-(`git filter-repo --subdirectory-filter <folder>`).
+**Manifest OS, the metadistribution.** A bootable Arch-derived live ISO whose
+installer (a **graphical installer**, a text TUI, or headless
+`manifest-os provision`) partitions, bootstraps a base, then runs
+`manifest install` inside the new root. Also **System Snapshots**
+(`manifest-center`) — a desktop app on the installed system to save/restore
+setups, apply a shared one, and edit config visually (the node-graph
+**Designer**) — the signed package repo, and the marketplace.
 
-1. **`manifest/` — the engine + `manifest` CLI.** Reads a single
-   `manifest.json` (the source of truth) and makes the running system, or a
-   mounted root, match it: kernel, repos, packages, a full desktop, users,
-   config files/snippets, theme, keybindings, wallpaper, services, dotfiles,
-   bootloader. Knows nothing about disks or installers. Arch (pacman + paru) is
-   its only package backend today; a backend interface for apt/dnf/… is next.
-2. **`manifest-os/` — the metadistribution.** A bootable Arch-derived live ISO
-   whose installer (a **graphical installer**, a text TUI, or headless
-   `manifest-os provision`) partitions, bootstraps a base, then runs
-   `manifest install` inside the new root. Also **System Snapshots**
-   (`manifest-center`) — a desktop app on the installed system to save/restore
-   setups, apply a shared one, and edit config visually (the node-graph
-   **Designer**) — the signed package repo, and the marketplace.
+The engine it builds on, **[`manifest`](https://github.com/thanthal1/manifest)**, is its own repository since
+2026-12-21: it reads a single `manifest.json` (the source of truth) and makes
+the running system, or a mounted root, match it — kernel, repos, packages, a
+full desktop, users, config files/snippets, theme, keybindings, wallpaper,
+services, dotfiles, bootloader. It knows nothing about disks or installers.
+Arch (pacman + paru) is its only package backend today; a backend interface
+for apt/dnf/… is next. Dependencies go one way only: manifest-os → manifest.
+Most of the feature notes below are about the engine; its source lives there.
 
 Not a fork of Arch — a derivative distro (like CachyOS/EndeavourOS): archiso +
 our package selection + our tools.
@@ -31,70 +29,46 @@ our package selection + our tools.
 ## Repo layout
 
 ```
-Cargo.toml               the workspace (shared deps + release profile); target/ is shared
-manifest/                THE ENGINE (crate `manifest`, binary `manifest`)
-  src/
-    main.rs              clap CLI (install/verify/export/diff/sync/reconfigure/history/
-                         rollback/desktops/kernels/strata/paru/android/update/…)
-    manifest.rs          the manifest.json schema (serde) + validation
-    install.rs           install pipeline orchestration (order of steps)
-    pacman.rs            repos (multilib/cachyos), -Syu, source-paru bootstrap, install
-    strata.rs            foreign-distro strata: bootstrap Debian/Ubuntu/Fedora/Alpine
-                         rootfs, chroot-shim binaries onto host PATH, command-not-found +
-                         .deb/.rpm open-to-install (docs/strata-design.md)
-    android.rs           Android apps via Waydroid: container + lazy lifecycle +
-                         android-install (.apk/.apkm/.apks/.xapk) + fuzzel launchers
-    flatpak.rs update.rs Flatpak remotes+apps  /  `manifest update` across every source
-    kernel.rs / boot.rs  kernel catalog + headers  /  bootloader (systemd-boot, grub, microcode)
-    desktop.rs           25 desktop/WM recipes + display managers
-    system.rs users.rs files.rs   hostname/locale/tz/keymap  /  useradd+sudoers+chpasswd  /  declarative writes
-    dotfiles.rs snippets.rs       clone+place repos (list, subdir/into)  /  marker-block config fragments
-    theming.rs keybindings.rs wallpaper.rs scaling.rs   cross-desktop theme / universal keybinds / wallpaper / HiDPI scale
-    gestures.rs          cross-desktop touchpad gestures (native workspace_swipe / niri built-in, else libinput-gestures + auto-pkg)
-    survey.rs conditions.rs     author questions, {{id}} injection  /  Facts + when/conditional/detect engine
-    plugins.rs           expand custom blocks (docker/tailscale/…) into core primitives; inline or from plugins/
-    export.rs diff.rs history.rs  capture running system  /  preview changes (+ requires_full_apply) /  git-backed history + rollback
-    segment.rs           shareable config segments (the Designer's drop-ins)
-    exec.rs              Ctx: run/sudo/shell/write_root/write_user/set_password/cryptsetup/check + --dry-run
-  assets/sddm-theme/     the bundled SDDM theme (compiled in by desktop.rs)
-  data/alpm-hooks/       pacman hooks for export / version snapshots / integration
-  docs/strata-design.md
-  docker/Dockerfile      Arch container for fast engine testing (build from the workspace root)
-  examples/*.json        4 flagship desktops (tokyonight-aurora/catppuccin-plasma/niri-rice/sway-pro); reference/ = feature demos + smaller configs
-  plugins/*.json         bundled plugins (docker/tailscale/ollama/k3s/steam) — new manifest blocks, baked to /usr/share/manifest-os/plugins
-  scripts/audit-examples.sh   FAST static audit of examples: URL liveness, package existence, config validity
-manifest-os/             THE METADISTRIBUTION (crate `manifest-os`, lib `manifest_os`)
-  src/
-    main.rs              `manifest-os` CLI: tui / provision (these were `manifest` subcommands)
-    installer.rs         the disk EXECUTOR: partition->format->mount->pacstrap->manifest install
-    probe.rs             InstallPlan + disk/network/manifest/existing-OS probing (shared by TUI+GUI)
-    tui.rs               the Ratatui guided installer
-    bin/manifest-gui/    GTK4 graphical installer (feature `gui`) — i18n catalogs in i18n/
-    bin/manifest-center/ System Snapshots app (feature `gui`): main.rs, snapshots.rs, designer.rs, settings.rs (post-install settings panel)
-  assets/                logos + the Snapshots icon (compiled into the installer)
-  iso/
-    manifest-os/         archiso profile (derived from releng, rebranded)
-    build.sh             bakes binaries + the engine's examples/plugins (MANIFEST_SRC), fixes CRLF + mangled symlinks, runs mkarchiso
-  packaging/             signed pacman repo: split PKGBUILD, keyring, sign/publish scripts
-  marketplace/           submission-review tooling (scanner + web UI + boot-test + cache) — see its README
-  scripts/
-    audit-vms.sh         full unattended VM installs of every example (deep, slow)
-    boot-flagships.sh check-manifest.sh   flagship boot runs / marketplace submission check
-  dist/                  build artifacts (gitignored): ISOs + screenshots
+src/                     crate `manifest-os`, lib `manifest_os`
+  main.rs                `manifest-os` CLI: tui / provision (these were `manifest` subcommands)
+  installer.rs           the disk EXECUTOR: partition->format->mount->pacstrap->manifest install
+  probe.rs               InstallPlan + disk/network/manifest/existing-OS probing (shared by TUI+GUI)
+  tui.rs                 the Ratatui guided installer
+  bin/manifest-gui/      GTK4 graphical installer (feature `gui`) — i18n catalogs in i18n/
+  bin/manifest-center/   System Snapshots app (feature `gui`): main.rs, snapshots.rs, designer.rs, settings.rs (post-install settings panel)
+assets/                  logos + the Snapshots icon (compiled into the installer)
+iso/
+  manifest-os/           archiso profile (derived from releng, rebranded)
+  build.sh               bakes binaries + the engine's examples/plugins (from ../manifest or MANIFEST_SRC), fixes CRLF + mangled symlinks, runs mkarchiso
+packaging/               signed pacman repo: split PKGBUILD, keyring, sign/publish scripts
+marketplace/             submission-review tooling (scanner + web UI + boot-test + cache) — see its README
+scripts/
+  audit-vms.sh           full unattended VM installs of every example (deep, slow)
+  boot-flagships.sh check-manifest.sh   flagship boot runs / marketplace submission check
+dist/                    build artifacts (gitignored): ISOs + screenshots
 ```
 
-Four binaries: **`manifest`** (the engine CLI) and **`manifest-os`** (the
-installer CLI), always; **`manifest-gui`** and **`manifest-center`** need
-`--features manifest-os/gui` (the ISO build compiles with it):
+The engine repo ([`thanthal1/manifest`](https://github.com/thanthal1/manifest)) holds `src/` (manifest.rs,
+install.rs, pacman.rs, strata.rs, desktop.rs, … — one module per manifest
+block), `examples/` (the 4 flagship desktops + `reference/`), `plugins/`,
+`data/alpm-hooks/`, `assets/sddm-theme/`, `docs/strata-design.md`,
+`docker/Dockerfile` and `scripts/audit-examples.sh`.
+
+Four binaries: **`manifest`** (the engine's CLI, built here with `-p manifest`)
+and **`manifest-os`** (the installer CLI), always; **`manifest-gui`** and
+**`manifest-center`** need `--features manifest-os/gui` (the ISO build compiles
+with it):
 
 ```bash
-cargo build --release --workspace --features manifest-os/gui
+cargo build --release --features manifest-os/gui -p manifest-os -p manifest
 ```
 
-Where the split still touches: the installer copies the `manifest` binary from
-next to its own into the new root; `iso/build.sh` and the PKGBUILD read the
-engine's examples, plugins and pacman hooks from `../manifest` (set
-`MANIFEST_SRC` once they're separate repos).
+Where the two repos touch: `Cargo.lock` pins the engine's commit (bump with
+`cargo update -p manifest`); the installer copies the `manifest` binary from
+next to its own into the new root; `iso/build.sh` reads the engine's examples
+and plugins from a checkout of it; the PKGBUILD takes the engine's hooks,
+plugins and examples from cargo's checkout of the pinned commit. To build
+against a local engine checkout, see README.md ("Working on both").
 
 ## The manifest (what a JSON can declare)
 
@@ -112,14 +86,14 @@ facts (gpu/cpu/virt/is_vm/firmware/scale), and `when`-gated `conditional`
 overlays + `conditional_packages`. Plus **plugins**: `docker`/`tailscale`/etc.
 blocks that a plugin (bundled in `plugins/`, or inline in the manifest's own
 `plugins` array) expands into core primitives before parsing — the core never
-learns what they mean. Schema: [`src/manifest.rs`](manifest/src/manifest.rs); facts/
-conditions engine: [`src/conditions.rs`](manifest/src/conditions.rs); plugin expander:
-[`src/plugins.rs`](manifest/src/plugins.rs); complete example:
-[`examples/tokyonight-aurora.json`](manifest/examples/tokyonight-aurora.json).
+learns what they mean. Schema: [`src/manifest.rs`](https://github.com/thanthal1/manifest/blob/main/src/manifest.rs); facts/
+conditions engine: [`src/conditions.rs`](https://github.com/thanthal1/manifest/blob/main/src/conditions.rs); plugin expander:
+[`src/plugins.rs`](https://github.com/thanthal1/manifest/blob/main/src/plugins.rs); complete example:
+[`examples/tokyonight-aurora.json`](https://github.com/thanthal1/manifest/blob/main/examples/tokyonight-aurora.json).
 
 ## Foreign software — run non-Arch apps beside pacman
 
-Full design: [`docs/strata-design.md`](manifest/docs/strata-design.md). Shipped in the
+Full design: [`docs/strata-design.md`](https://github.com/thanthal1/manifest/blob/main/docs/strata-design.md). Shipped in the
 `manifest-os` package (`pacman -Syu`).
 
 - **Strata** (`strata` block / `manifest strata add <distro>`): a full
@@ -718,7 +692,7 @@ the always-on ISO builder + package cache; ephemeral `review-*`/`audit-*`/
 1. `cargo build --bin manifest && cargo test --lib && cargo clippy` — and for
    anything generating shell, pipe it through `sh -n`:
    `./target/debug/manifest __script <name> | sh -n`.
-2. Bump `pkgrel` in [`packaging/pkg/PKGBUILD`](manifest-os/packaging/pkg/PKGBUILD), commit,
+2. Bump `pkgrel` in [`packaging/pkg/PKGBUILD`](packaging/pkg/PKGBUILD), commit,
    push (work happens **on `main`**).
 3. Build the packages on Arch (natively on the new machine; historically in the
    `manifest-build` VM). Source tarball from `git archive`, **not** the working
@@ -742,10 +716,10 @@ the always-on ISO builder + package cache; ephemeral `review-*`/`audit-*`/
 
 ## Known gaps / next steps
 
-- **Marketplace review pipeline** ([`marketplace/`](manifest-os/marketplace/)): scanner +
+- **Marketplace review pipeline** ([`marketplace/`](marketplace/)): scanner +
   web UI + package cache are **done + verified**; the live **`server.py`** (UI →
   boot a VM → test with the cache) is a **WIP draft, unverified** — pick-up list
-  in [`marketplace/SERVER-TODO.md`](manifest-os/marketplace/SERVER-TODO.md). Still to build:
+  in [`marketplace/SERVER-TODO.md`](marketplace/SERVER-TODO.md). Still to build:
   stage-2 behavioural capture (outbound conns / listeners / fs-diff), resource
   pinning + manifest signing at approval.
 - ~~**Android/Waydroid**~~ — **done** (0.1.0-40), confirmed on real HW. Image

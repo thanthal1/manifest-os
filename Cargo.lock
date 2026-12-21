@@ -783,6 +783,7 @@ dependencies = [
 [[package]]
 name = "manifest"
 version = "0.1.0"
+source = "git+https://github.com/thanthal1/manifest?branch=main#6bdbf8caa02c5aeca6ac065a626f7978a12b47ba"
 dependencies = [
  "anyhow",
  "clap",
