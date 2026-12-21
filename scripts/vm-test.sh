@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# The bedrock branch's test loop, in one command:
+#
+#   1. build both binaries and the ISO (the ISO build needs sudo)
+#   2. boot the ISO in QEMU and install Manifest OS onto a blank disk,
+#      unattended, with scripts/vm-test/manifest.json
+#   3. boot the installed disk, where the first boot finishes Bedrock's
+#      conversion, and read the check the test manifest installed
+#   4. print PASS or FAIL
+#
+#   scripts/vm-test.sh [--bios] [--no-build] [--manifest FILE] [--keep]
+#
+#   --bios          legacy BIOS instead of UEFI
+#   --no-build      reuse the newest ISO in iso/out/
+#   --manifest FILE install FILE instead of the test manifest. It must report
+#                   like scripts/vm-test/manifest.json does for step 3 to pass.
+#   --keep          keep the VM disk image afterwards
+#
+# Results, serial logs and (with --keep) the disk go to
+# audit-results/vm-test-<time>-<firmware>/. Needs qemu with KVM, bsdtar and
+# python3; UEFI also needs edk2-ovmf.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+here="$repo/scripts/vm-test"
+firmware=uefi
+build=1
+manifest="$here/manifest.json"
+keep=0
+while (($#)); do
+    case "$1" in
+        --bios) firmware=bios ;;
+        --no-build) build=0 ;;
+        --manifest) manifest="$(realpath "$2")"; shift ;;
+        --keep) keep=1 ;;
+        -h | --help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+out="$repo/audit-results/vm-test-$(date +%Y%m%d-%H%M%S)-$firmware"
+mkdir -p "$out/http"
+step() { printf '\n== %s\n' "$*"; }
+fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# 1. Build
+# ---------------------------------------------------------------------------
+if ((build)); then
+    step "Building manifest-os and manifest"
+    (cd "$repo" && cargo build --release -p manifest-os -p manifest)
+    step "Building the ISO"
+    sudo "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
+fi
+iso="$(ls -t "$repo"/iso/out/*.iso 2>/dev/null | head -n1 || true)"
+[[ -f $iso ]] || fail "no ISO in iso/out/ (run without --no-build)"
+echo "ISO: $iso"
+
+# The install boot needs a kernel option (script=), so boot the ISO's own kernel
+# and initramfs directly and point them at the ISO by its volume label.
+bsdtar -xf "$iso" -C "$out" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
+label="$(dd if="$iso" bs=1 skip=32808 count=32 status=none | tr -d ' ')"
+[[ -n $label ]] || fail "couldn't read the ISO's volume label"
+
+# ---------------------------------------------------------------------------
+# The VM
+# ---------------------------------------------------------------------------
+truncate -s 40G "$out/disk.raw"
+fw=()
+if [[ $firmware == uefi ]]; then
+    code=/usr/share/edk2/x64/OVMF_CODE.4m.fd
+    vars=/usr/share/edk2/x64/OVMF_VARS.4m.fd
+    [[ -f $code && -f $vars ]] || fail "UEFI firmware not found (install edk2-ovmf, or use --bios)"
+    cp "$vars" "$out/vars.fd"
+    fw=(-drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd")
+fi
+qemu=(qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none
+      -nic user,model=virtio-net-pci "${fw[@]}"
+      -drive "file=$out/disk.raw,if=none,id=target,format=raw"
+      -device virtio-blk-pci,drive=target,serial=manifest-target)
+
+# Run the VM in the background and watch its serial log, so a boot that falls
+# into a rescue shell or a kernel panic fails at once instead of waiting out
+# the timeout. run_vm SECONDS LOG QEMU-ARGS...
+run_vm() {
+    local limit=$1 log=$2; shift 2
+    : >"$log"
+    "${qemu[@]}" "$@" -serial "file:$log" &
+    local vm=$! waited=0
+    while kill -0 "$vm" 2>/dev/null; do
+        if grep -aqE 'Falling back to interactive prompt|Kernel panic|You are in emergency mode|Give root password for maintenance' "$log"; then
+            sleep 2
+            kill "$vm" 2>/dev/null
+            wait "$vm" 2>/dev/null || true
+            return 1
+        fi
+        if ((waited >= limit)); then
+            kill "$vm" 2>/dev/null
+            wait "$vm" 2>/dev/null || true
+            echo "timed out after ${limit}s" >>"$log"
+            return 1
+        fi
+        sleep 5
+        ((waited += 5))
+    done
+    wait "$vm" 2>/dev/null || true
+}
+
+# Serve run.sh and the manifest to the VM. QEMU's user network reaches the
+# host's loopback at 10.0.2.2.
+cp "$here/run.sh" "$out/http/run.sh"
+cp "$manifest" "$out/http/manifest.json"
+port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$out/http" >"$out/http.log" 2>&1 &
+server=$!
+cleanup() {
+    kill "$server" 2>/dev/null || true
+    pkill -f -- "file=$out/disk.raw" 2>/dev/null || true
+    ((keep)) || rm -f "$out/disk.raw"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ---------------------------------------------------------------------------
+# 2. Install
+# ---------------------------------------------------------------------------
+step "Installing in the VM ($firmware); serial log: $out/install.log"
+# The ISO goes in as a read-only virtio disk, not an emulated CD: the live
+# initramfs didn't find an IDE CD-ROM here. run.sh finds the target disk by its
+# serial number, so the disks' order doesn't matter.
+run_vm 5400 "$out/install.log" -no-reboot \
+    -drive "file=$iso,if=virtio,format=raw,readonly=on" \
+    -kernel "$out/arch/boot/x86_64/vmlinuz-linux" \
+    -initrd "$out/arch/boot/x86_64/initramfs-linux.img" \
+    -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:$port/run.sh console=tty0 console=ttyS0,115200" || true
+[[ -s $out/install.log ]] || fail "QEMU didn't start (its error is above)"
+grep -q '^INSTALL_EXIT=0' "$out/install.log" ||
+    fail "the install didn't succeed: $(grep -a '^INSTALL_EXIT=' "$out/install.log" || tail -n 3 "$out/install.log" | tr -d '\r')"
+echo "install: ok"
+
+# ---------------------------------------------------------------------------
+# 3. First boot
+# ---------------------------------------------------------------------------
+step "Booting the installed system; serial log: $out/boot.log"
+# Reboots are allowed here: Bedrock may reboot while it finishes converting.
+# The check the test manifest installed powers the VM off when it's done.
+run_vm 1800 "$out/boot.log" || true
+
+# ---------------------------------------------------------------------------
+# 4. Verdict
+# ---------------------------------------------------------------------------
+report="$(tr -d '\r' < "$out/boot.log" | sed -n '/^MANIFEST_VM_CHECK_BEGIN/,/^MANIFEST_VM_CHECK_END/p')"
+[[ -n $report ]] || fail "the installed system never reported (it didn't boot, or hung: see boot.log)"
+echo "$report" | tee "$out/report.txt"
+problems=()
+grep -q '^check bedrock=yes' <<<"$report" || problems+=("not Bedrock")
+grep -q '^check hijack-finished=yes' <<<"$report" || problems+=("Bedrock's first-boot conversion didn't finish")
+grep -Eq '^check strata=.*\barch\b' <<<"$report" || problems+=("no arch stratum")
+grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
+grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
+if ((${#problems[@]})); then
+    fail "$(IFS=';'; echo "${problems[*]}")"
+fi
+printf '\nPASS (%s): installed, booted, and came up as Bedrock Linux.\n  logs: %s\n' "$firmware" "$out"

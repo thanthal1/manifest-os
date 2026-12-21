@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0.0",
+  "meta": {
+    "name": "vm-test",
+    "description": "The smallest useful system for the bedrock branch's VM test: a console-only install that reports on its first boot whether it came up as Bedrock Linux, then powers off.",
+    "tags": ["test"]
+  },
+  "boot": {
+    "loader": "grub",
+    "cmdline": ["console=tty0", "console=ttyS0,115200"],
+    "timeout": 1
+  },
+  "packages": ["htop"],
+  "files": [
+    {
+      "path": "/usr/local/bin/manifest-vm-check",
+      "mode": "755",
+      "content": "#!/bin/sh\n# Report on the serial console whether this system came up as Bedrock Linux,\n# then power off. Installed by scripts/vm-test/manifest.json; read by\n# scripts/vm-test.sh.\n{\n  echo MANIFEST_VM_CHECK_BEGIN\n  if [ -r /bedrock/etc/bedrock-release ]; then\n    echo \"check bedrock=yes $(head -n1 /bedrock/etc/bedrock-release)\"\n  else\n    echo 'check bedrock=no'\n  fi\n  if [ -e /bedrock/complete-hijack-install ]; then\n    echo 'check hijack-finished=no'\n  else\n    echo 'check hijack-finished=yes'\n  fi\n  echo \"check strata=$(/bedrock/bin/brl list 2>/dev/null | tr '\\n' ' ')\"\n  if id tester >/dev/null 2>&1; then echo 'check user=yes'; else echo 'check user=no'; fi\n  echo \"check hostname=$(cat /etc/hostname 2>/dev/null)\"\n  echo \"check init=$(cat /proc/1/comm 2>/dev/null)\"\n  echo MANIFEST_VM_CHECK_END\n} > /dev/ttyS0 2>&1\nsystemctl poweroff\n"
+    },
+    {
+      "path": "/etc/systemd/system/manifest-vm-check.service",
+      "content": "[Unit]\nDescription=Report the VM test result on the serial console, then power off\nAfter=multi-user.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/manifest-vm-check\n\n[Install]\nWantedBy=multi-user.target\n"
+    }
+  ],
+  "services": {
+    "system": ["manifest-vm-check.service"]
+  }
+}

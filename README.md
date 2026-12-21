@@ -64,25 +64,32 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
   the UEFI boot order
 - an ISO that boots to a welcome shell showing the `provision` command
 
-Not yet run end to end: the full install, the hijack inside `arch-chroot`, and
-the first boot have only been dry-run so far.
+**Done — the VM test loop** ([`scripts/vm-test.sh`](scripts/vm-test.sh)): one
+command builds the ISO, installs Manifest OS into a QEMU VM unattended, boots the
+result and checks that it came up as Bedrock Linux, with the `arch` stratum, the
+account and the hostname. It passes on UEFI and BIOS: about 10 minutes for the install
+and under a minute for the first boot, plus about 7 for a first ISO build.
+
+```bash
+scripts/vm-test.sh              # build everything, test on UEFI
+scripts/vm-test.sh --no-build   # reuse the last ISO
+scripts/vm-test.sh --bios       # legacy BIOS
+```
 
 **Next, in order:**
 
-1. **A VM test loop**: build the ISO and run `provision` in QEMU, unattended.
-   Nothing after this step can be checked without it.
-2. **A Manifest OS base manifest**: branding, emergency recovery, System
+1. **A Manifest OS base manifest**: branding, emergency recovery, System
    Snapshots and the update repo, layered under every chosen setup. Each needs
    engine changes first.
-3. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
+2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in
    [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).
-4. **Disk features, one per step**: alongside Windows, LUKS, LVM, RAID1, swap
+3. **Disk features, one per step**: alongside Windows, LUKS, LVM, RAID1, swap
    options. These rightly belong here.
-5. **Front-ends**: the TUI, then the GTK installer. Port from `main`
+4. **Front-ends**: the TUI, then the GTK installer. Port from `main`
    (`git show main:src/bin/manifest-gui/main.rs`).
-6. **System Snapshots, packaging, the marketplace.**
+5. **System Snapshots, packaging, the marketplace.**
 
 The engine gaps this branch has found so far are tracked in
 [HANDOFF.md](HANDOFF.md#engine-gaps-found-by-the-rewrite).

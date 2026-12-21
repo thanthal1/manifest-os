@@ -184,7 +184,27 @@ echo "repaired systemd enablement symlinks"
 # else looks fine (baked binary correct, build "succeeds"). Lazy, deepest-first.
 mount | awk -v w="$work" '$3 ~ w {print $3}' | sort -r | xargs -r -n1 umount -l 2>/dev/null || true
 rm -rf "$work"
-mkarchiso -v -w "$work" -o "$out" "$profile"
+# Build against the ISO's own package cache, never the host's: on a derivative
+# host (CachyOS, Endeavour…) the host cache can hold the host distro's build of
+# a package under the same file name as Arch's, which then fails Arch's
+# signature check (seen with pacman itself on CachyOS).
+# Mirrors, too: a host may list a single Arch mirror, and one stalled download
+# then fails the whole build. Use Arch's own ranked list (top 10 by its mirror
+# status), with the host's mirrors after them as a fallback.
+mkdir -p "$here/cache/pkg"
+mirrorlist="$here/cache/mirrorlist"
+{
+    curl -fsS --retry 3 --max-time 30 \
+        'https://archlinux.org/mirrorlist/?country=all&protocol=https&ip_version=4&use_mirror_status=on' |
+        sed -n 's/^#Server/Server/p' | head -n 10 || true
+    grep '^Server' /etc/pacman.d/mirrorlist 2>/dev/null || true
+} > "$mirrorlist"
+grep -q '^Server' "$mirrorlist" || echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "$mirrorlist"
+echo "mirrors for the build: $(grep -c '^Server' "$mirrorlist")"
+sed -e "s|^#\?CacheDir.*|CacheDir    = $here/cache/pkg/|" \
+    -e "s|^Include = /etc/pacman.d/mirrorlist|Include = $mirrorlist|" \
+    "$profile/pacman.conf" > "$here/cache/pacman.conf"
+mkarchiso -v -C "$here/cache/pacman.conf" -w "$work" -o "$out" "$profile"
 
 # Fail loudly if the ISO's embedded binary isn't the one we just baked — the
 # only reliable guard against the stale-squashfs trap above.
@@ -195,7 +215,7 @@ if command -v unsquashfs &>/dev/null && [[ -f "$iso_file" ]]; then
         _sfs=$(find "$_m" -name 'airootfs.sfs' -o -name 'airootfs.erofs' 2>/dev/null | head -1)
         unsquashfs -f -d "$_x" "$_sfs" usr/local/bin/manifest &>/dev/null || true
         if [[ -f "$_x/usr/local/bin/manifest" ]] &&
-           ! cmp -s "$_x/usr/local/bin/manifest" "$bin"; then
+           ! cmp -s "$_x/usr/local/bin/manifest" "$profile/airootfs/usr/local/bin/manifest"; then
             echo "ERROR: the ISO's baked-in manifest binary is STALE (mkarchiso reused an old squashfs)." >&2
             echo "       Remove $work (after unmounting) and rebuild." >&2
             umount "$_m" 2>/dev/null; rm -rf "$_m" "$_x"; exit 1
