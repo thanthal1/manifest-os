@@ -292,7 +292,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -783,7 +783,7 @@ dependencies = [
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/thanthal1/manifest?branch=main#6bdbf8caa02c5aeca6ac065a626f7978a12b47ba"
+source = "git+https://github.com/thanthal1/manifest?branch=main#93e896df434c0705e9bdec9ce6719fa30054c374"
 dependencies = [
  "anyhow",
  "clap",
