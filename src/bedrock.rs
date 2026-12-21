@@ -23,6 +23,7 @@
 //! Bedrock's userland is GPL-2.0. Manifest OS never vendors it: the ISO build
 //! downloads the pinned release script ([`VERSION`]) and the installer runs it.
 
+use crate::events::step;
 use anyhow::{bail, Context, Result};
 use manifest::exec::Ctx;
 use std::path::Path;
@@ -77,8 +78,3 @@ pub fn hijack(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn step(title: &str) {
-    use std::io::Write;
-    println!("\n[{title}]");
-    let _ = std::io::stdout().flush();
-}

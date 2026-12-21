@@ -1,0 +1,91 @@
+# The front-end contract
+
+Every way of installing Manifest OS (the graphical installer, a future TUI, a
+script, the VM test) talks to the installer the same way: it writes an **install
+plan**, runs **`manifest-os provision`** on it, and reads **progress events**
+back. A front-end never runs install steps itself, never reads or edits the
+manifest itself, and never needs root for anything but starting `provision`.
+
+```bash
+manifest-os provision --plan plan.json --events /dev/fd/3 3>events.pipe
+```
+
+Because every front-end runs the same command, the VM test
+([`scripts/vm-test.sh`](../scripts/vm-test.sh)) tests the installer's path
+for all of them.
+
+## The install plan
+
+A JSON object. Only `disk` and `manifest` are required. Unknown fields are an
+error, so a typo fails loudly instead of being ignored.
+
+```json
+{
+  "disk": "/dev/nvme0n1",
+  "manifest": "sway-pro",
+  "account": { "username": "ada", "password": "…" },
+  "hostname": "ada-laptop",
+  "answers": { "timezone": "Europe/Dublin", "autologin": true, "port": 8080 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `disk` | The whole disk to **erase**. |
+| `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
+| `account` | The person's account. It becomes the manifest's first user, with sudo. |
+| `hostname` | Overrides the manifest's `system.hostname`. |
+| `answers` | Answers to the manifest's survey questions, by question id. Values keep their JSON type: `true`, `8080`, `["a", "b"]`. |
+
+Everything in a plan except `disk` ends up as fields in the manifest the engine
+applies. That's the build philosophy: the installer owns the disk, and the
+manifest says what the system is.
+
+The plan holds a password, so write it somewhere only root and the front-end
+can read (mode `0600`), and delete it after the install. `provision` never
+echoes it, in the log or in events.
+
+## Running it
+
+| Flag | Meaning |
+|---|---|
+| `--plan PATH` | The install plan. It can't be combined with a manifest argument, `--disk`, `--user`, `--password`, `--hostname` or `--answers`. |
+| `--events PATH` | Write progress events to this file or pipe: a FIFO, or `/dev/fd/N` for a pipe the front-end opened. |
+| `--dry-run` | Print every step without touching anything. It still checks the plan and the manifest, so a front-end can dry-run a plan to learn whether it would be accepted. |
+| `--no-reboot` | Don't reboot at the end. |
+
+The exit code is 0 on success and 1 on failure. The human-readable log goes to
+stdout and stderr, unchanged with or without `--events`. Show it as text; don't
+parse it.
+
+## Progress events
+
+One JSON object per line, tagged by `"event"`, flushed as each happens.
+
+```json
+{"event":"started","disk":"/dev/vda","manifest":"sway-pro","firmware":"uefi","dry_run":false,"stages":["Checking this computer","Preparing the disk","Installing the base system","Applying your setup","Converting to Bedrock Linux","Finishing"]}
+{"event":"stage","index":2,"total":6,"title":"Preparing the disk"}
+{"event":"step","title":"Partitioning"}
+{"event":"finished","reboot":true}
+{"event":"failed","message":"No internet connection. Connect to Wi-Fi or plug in an Ethernet cable, then try again: the base system is downloaded during install."}
+```
+
+| Event | When | Fields |
+|---|---|---|
+| `started` | First, once. | `disk`, `manifest`, `firmware` (`uefi` or `bios`), `dry_run`, and `stages`: every stage title, in order. |
+| `stage` | A stage begins. | `index` (from 1), `total`, `title`. |
+| `step` | A step begins inside the current stage. | `title`: the same text the log shows in brackets. |
+| `finished` | Last, on success. | `reboot`: whether the machine reboots next. |
+| `failed` | Last, on failure. | `message`: the error, as the log shows it. |
+
+**Draw progress from stages, not steps.** The six stages are fixed. The steps
+inside them change with the manifest and the machine (a manifest without
+survey answers has no "Recording your answers" step, for example).
+
+A run ends with exactly one `finished` or `failed`. If neither arrives and the
+process exits, treat it as a failure and show the log. A failure to parse the
+command line happens before events are opened: it exits with code 2 and a
+message on stderr.
+
+Events are best-effort: if the front-end stops reading, the install carries
+on.

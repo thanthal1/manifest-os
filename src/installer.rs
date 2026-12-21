@@ -21,6 +21,7 @@
 //! Dual boot, LUKS, LVM, RAID and swap options come back one at a time.
 
 use crate::bedrock;
+use crate::events::{self, stage, step};
 use crate::plan::InstallPlan;
 use anyhow::{bail, Context, Result};
 use manifest::exec::Ctx;
@@ -39,6 +40,13 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         bail!("no target disk given");
     }
     let uefi = is_uefi();
+    events::emit(&events::Event::Started {
+        disk: &plan.disk,
+        manifest: &plan.manifest,
+        firmware: if uefi { "uefi" } else { "bios" },
+        dry_run: ctx.dry_run,
+        stages: &events::STAGES,
+    });
     println!(
         "→ Installing Manifest OS to {} ({}){}",
         plan.disk,
@@ -53,14 +61,16 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
 fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     // 1. The live environment. Everything that can fail without touching the
     //    disk is checked here, before the disk is erased.
+    stage(1);
     ensure_online(ctx)?;
     fix_clock(ctx);
     rank_mirrors(ctx);
     ensure_keyring(ctx)?;
-    precheck_manifest(&plan.manifest, ctx)?;
+    precheck_manifest(&plan.manifest)?;
     bedrock::precheck(ctx)?;
 
     // 2. The disk.
+    stage(2);
     free_disk(&plan.disk, ctx);
     let parts = partition(&plan.disk, uefi, ctx)?;
     format(&parts, ctx)?;
@@ -68,10 +78,12 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     setup_install_zram(ctx)?;
 
     // 3. The base.
+    stage(3);
     pacstrap(ctx)?;
     ctx.shell("genfstab -U /mnt >> /mnt/etc/fstab", true)?;
 
     // 4. The manifest.
+    stage(4);
     create_bootstrap_user(ctx)?;
     stage_manifest(&plan.manifest, ctx)?;
     write_choices(plan, ctx)?;
@@ -83,9 +95,11 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     sanitize_persisted_manifest(ctx);
 
     // 5. Bedrock.
+    stage(5);
     bedrock::hijack(ctx)?;
 
     // 6. The boot order.
+    stage(6);
     finalize_boot(uefi, ctx);
 
     println!("\n✓ Manifest OS installed. The first boot finishes the Bedrock conversion.");
@@ -204,9 +218,12 @@ fn ensure_keyring(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the manifest to a file on the ISO or disk.
+/// Resolve the manifest to a file on the ISO or disk. Anything that looks like
+/// a path (it has a `/` or ends in `.json`) is a path, even if it's missing, so
+/// the error names what was asked for. A bare name is a manifest bundled on
+/// the ISO.
 fn manifest_source(choice: &str) -> String {
-    if Path::new(choice).is_file() {
+    if choice.contains('/') || choice.ends_with(".json") || Path::new(choice).is_file() {
         choice.to_string()
     } else {
         format!("/usr/share/manifest-os/examples/{choice}.json")
@@ -215,8 +232,10 @@ fn manifest_source(choice: &str) -> String {
 
 /// Make sure a local manifest is readable and valid before the disk is erased.
 /// URL manifests are checked after download, in [`stage_manifest`].
-fn precheck_manifest(choice: &str, ctx: &Ctx) -> Result<()> {
-    if ctx.dry_run || choice.starts_with("http://") || choice.starts_with("https://") {
+/// Read-only, so a dry run checks it too: a front-end can dry-run a plan to
+/// learn whether its manifest would be accepted.
+fn precheck_manifest(choice: &str) -> Result<()> {
+    if choice.starts_with("http://") || choice.starts_with("https://") {
         return Ok(());
     }
     let src = manifest_source(choice);
@@ -506,9 +525,7 @@ fn write_answers(plan: &InstallPlan, ctx: &Ctx) -> Result<Option<&'static str>> 
         return Ok(None);
     }
     step("Recording your answers");
-    let map: serde_json::Map<String, serde_json::Value> =
-        plan.answers.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect();
-    ctx.write_root(ANSWERS, &serde_json::to_string_pretty(&serde_json::Value::Object(map))?)?;
+    ctx.write_root(ANSWERS, &serde_json::to_string_pretty(&plan.answers)?)?;
     ctx.shell(&format!("arch-chroot /mnt chown root:installer {ANSWERS_IN_ROOT} && chmod 640 {ANSWERS}"), true)?;
     Ok(Some(ANSWERS_IN_ROOT))
 }
@@ -613,15 +630,17 @@ pub fn reboot() {
     }
 }
 
-fn step(title: &str) {
-    use std::io::Write;
-    println!("\n[{title}]");
-    let _ = std::io::stdout().flush();
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_stay_paths_and_names_are_bundled() {
+        assert_eq!(manifest_source("/nonexistent.json"), "/nonexistent.json");
+        assert_eq!(manifest_source("my-setup.json"), "my-setup.json");
+        assert_eq!(manifest_source("sway-pro"), "/usr/share/manifest-os/examples/sway-pro.json");
+    }
 
     #[test]
     fn nvme_partitions_get_a_p() {

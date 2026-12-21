@@ -92,7 +92,8 @@ scripts/vm-test.sh --bios       # legacy BIOS
 5. **System Snapshots, packaging, the marketplace.**
 
 How Manifest OS's own screens look, and why they stay plain, is in
-[docs/design.md](docs/design.md).
+[docs/design.md](docs/design.md). How a front-end runs an install (a JSON plan
+in, progress events out) is in [docs/front-ends.md](docs/front-ends.md).
 
 The engine gaps this branch has found so far are tracked in
 [HANDOFF.md](HANDOFF.md#engine-gaps-found-by-the-rewrite).

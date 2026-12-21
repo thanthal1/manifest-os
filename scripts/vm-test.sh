@@ -137,7 +137,16 @@ run_vm 5400 "$out/install.log" -no-reboot \
 [[ -s $out/install.log ]] || fail "QEMU didn't start (its error is above)"
 grep -q '^INSTALL_EXIT=0' "$out/install.log" ||
     fail "the install didn't succeed: $(grep -a '^INSTALL_EXIT=' "$out/install.log" || tail -n 3 "$out/install.log" | tr -d '\r')"
-echo "install: ok"
+# The progress events a front-end would read (docs/front-ends.md): all six
+# stages, in order, then `finished` and nothing after it.
+events="$(tr -d '\r' < "$out/install.log" | sed -n 's/^EVENT //p')"
+printf '%s\n' "$events" > "$out/events.jsonl"
+stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]*$' | paste -sd' ')"
+[[ $stages == "1 2 3 4 5 6" ]] || fail "the events didn't report the six stages in order (got: ${stages:-none})"
+[[ "$(tail -n1 <<<"$events")" == '{"event":"finished","reboot":false}' ]] ||
+    fail "the events didn't end with finished: $(tail -n1 <<<"$events")"
+! grep -q test1234 <<<"$events" || fail "the events contain the account password"
+echo "install: ok (events: 6 stages, then finished)"
 
 # ---------------------------------------------------------------------------
 # 3. First boot

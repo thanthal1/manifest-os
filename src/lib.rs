@@ -10,5 +10,6 @@
 //! comes from the manifest.
 
 pub mod bedrock;
+pub mod events;
 pub mod installer;
 pub mod plan;

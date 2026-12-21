@@ -21,9 +21,17 @@ if [[ ! -b $disk ]]; then
     echo "couldn't find the target disk (serial manifest-target)"
     lsblk -o NAME,SIZE,SERIAL
 elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-test.json; then
-    manifest-os provision /root/vm-test.json --disk "$disk" \
-        --user tester --password test1234 --hostname vmtest --no-reboot
+    # Install the way every front-end does (docs/front-ends.md): a plan in,
+    # progress events out. vm-test.sh checks the events it reads back here.
+    install -m600 /dev/null /root/plan.json
+    cat > /root/plan.json <<EOF
+{"disk": "$disk", "manifest": "/root/vm-test.json",
+ "account": {"username": "tester", "password": "test1234"}, "hostname": "vmtest"}
+EOF
+    manifest-os provision --plan /root/plan.json --events /root/events.jsonl --no-reboot
     rc=$?
+    rm -f /root/plan.json
+    sed 's/^/EVENT /' /root/events.jsonl
 else
     echo "couldn't fetch $base/manifest.json"
 fi

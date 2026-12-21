@@ -1,0 +1,93 @@
+//! Progress events for front-ends: one JSON object per line, written to the
+//! file or pipe given by `manifest-os provision --events PATH`.
+//!
+//! The human-readable log stays on stdout and stderr, unchanged. Events are a
+//! separate channel, so a front-end draws progress from them and shows the log
+//! as text, without parsing it. The contract is in docs/front-ends.md.
+//!
+//! Without `--events` nothing is written, and the installer behaves exactly as
+//! before.
+
+use serde::Serialize;
+use std::fs::File;
+use std::io::Write;
+use std::sync::Mutex;
+
+/// The installer's fixed stages, in order. Progress is counted in these: they
+/// don't change with the manifest, while the steps inside them do.
+pub const STAGES: [&str; 6] = [
+    "Checking this computer",
+    "Preparing the disk",
+    "Installing the base system",
+    "Applying your setup",
+    "Converting to Bedrock Linux",
+    "Finishing",
+];
+
+/// One event. Serialized with an `"event"` tag, for example
+/// `{"event":"stage","index":2,"total":6,"title":"Preparing the disk"}`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event<'a> {
+    /// The install began. Never includes the password.
+    Started { disk: &'a str, manifest: &'a str, firmware: &'a str, dry_run: bool, stages: &'a [&'a str] },
+    /// A stage began. `index` counts from 1.
+    Stage { index: usize, total: usize, title: &'a str },
+    /// A step began inside the current stage: the same titles the log shows in
+    /// brackets.
+    Step { title: &'a str },
+    /// The install finished. `reboot` is true when the machine reboots next.
+    Finished { reboot: bool },
+    /// The install stopped. `message` is the error, as the log shows it.
+    Failed { message: &'a str },
+}
+
+static SINK: Mutex<Option<File>> = Mutex::new(None);
+
+/// Send events to `path` from now on. A FIFO works, and so does `/dev/fd/N`
+/// for a pipe the front-end opened. Created if missing; appended to if not.
+pub fn open(path: &std::path::Path) -> std::io::Result<()> {
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    *SINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    Ok(())
+}
+
+/// Write one event, if events are on. Best-effort: a front-end that went away
+/// must never stop an install that's under way.
+pub fn emit(event: &Event) {
+    let mut sink = SINK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(file) = sink.as_mut() {
+        if let Ok(line) = serde_json::to_string(event) {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+}
+
+/// Begin stage `index` (counting from 1) of [`STAGES`].
+pub fn stage(index: usize) {
+    let title = STAGES[index - 1];
+    println!("\n== {title}");
+    let _ = std::io::stdout().flush();
+    emit(&Event::Stage { index, total: STAGES.len(), title });
+}
+
+/// Begin a step: print its `[title]` to the log, and send it as an event.
+pub fn step(title: &str) {
+    println!("\n[{title}]");
+    let _ = std::io::stdout().flush();
+    emit(&Event::Step { title });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_are_tagged_json_lines() {
+        let e = serde_json::to_string(&Event::Stage { index: 2, total: 6, title: "Preparing the disk" }).unwrap();
+        assert_eq!(e, r#"{"event":"stage","index":2,"total":6,"title":"Preparing the disk"}"#);
+        let e = serde_json::to_string(&Event::Failed { message: "no disk" }).unwrap();
+        assert_eq!(e, r#"{"event":"failed","message":"no disk"}"#);
+    }
+}

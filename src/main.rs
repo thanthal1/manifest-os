@@ -7,6 +7,7 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
+use manifest_os::events;
 use manifest_os::installer;
 use manifest_os::plan::{Account, InstallPlan};
 use std::path::PathBuf;
@@ -26,14 +27,19 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Unattended install to a whole disk. ERASES the disk. Either give a
-    /// manifest and --disk, or a single `--config plan.json` (an InstallPlan
-    /// as JSON).
+    /// manifest and --disk, or a single `--plan plan.json`: what every
+    /// front-end does. The contract is in docs/front-ends.md.
     Provision {
         /// The manifest: a local path, an http(s) URL, or a bundled name.
+        #[arg(conflicts_with = "plan")]
         file: Option<String>,
-        /// An InstallPlan as JSON, instead of the flags below.
-        #[arg(long)]
-        config: Option<PathBuf>,
+        /// An install plan as JSON, instead of the manifest and the flags below.
+        #[arg(long, alias = "config", conflicts_with_all = ["disk", "user", "password", "hostname", "answers"])]
+        plan: Option<PathBuf>,
+        /// Write progress events, one JSON object per line, to this file or
+        /// pipe (e.g. /dev/fd/3). The log on stdout is unchanged.
+        #[arg(long, value_name = "PATH")]
+        events: Option<PathBuf>,
         /// The disk to erase, e.g. /dev/sda.
         #[arg(long)]
         disk: Option<String>,
@@ -61,26 +67,27 @@ enum Command {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("\nerror: {e:#}");
+        let message = format!("{e:#}");
+        events::emit(&events::Event::Failed { message: &message });
+        eprintln!("\nerror: {message}");
         std::process::exit(1);
     }
 }
 
 fn run() -> Result<()> {
     match Cli::parse().command {
-        Command::Provision { file, config, disk, user, password, hostname, answers, dry_run, no_reboot } => {
-            let plan = match config {
-                Some(path) => {
-                    let raw = std::fs::read_to_string(&path)
-                        .with_context(|| format!("reading {}", path.display()))?;
-                    serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?
-                }
+        Command::Provision { file, plan, events: events_path, disk, user, password, hostname, answers, dry_run, no_reboot } => {
+            if let Some(path) = &events_path {
+                events::open(path).with_context(|| format!("opening the events file {}", path.display()))?;
+            }
+            let plan = match plan {
+                Some(path) => read_plan(&path)?,
                 None => {
                     let Some(manifest) = file else {
-                        bail!("give a manifest, or --config <plan.json>");
+                        bail!("give a manifest, or --plan <plan.json>");
                     };
                     let Some(disk) = disk else {
-                        bail!("--disk is required (unless using --config)");
+                        bail!("--disk is required (unless using --plan)");
                     };
                     let account = match (user, password) {
                         (Some(username), Some(password)) => Some(Account { username, password }),
@@ -94,13 +101,15 @@ fn run() -> Result<()> {
                         hostname,
                         answers: match answers {
                             Some(p) => read_answers(&p)?,
-                            None => Vec::new(),
+                            None => Default::default(),
                         },
                     }
                 }
             };
             installer::execute(&plan, &Ctx::new(dry_run))?;
-            if !dry_run && !no_reboot {
+            let reboot = !dry_run && !no_reboot;
+            events::emit(&events::Event::Finished { reboot });
+            if reboot {
                 installer::reboot();
             }
             Ok(())
@@ -108,15 +117,17 @@ fn run() -> Result<()> {
     }
 }
 
-/// `{"id": value, …}` → answer pairs. Non-string values are passed as JSON text.
-fn read_answers(path: &PathBuf) -> Result<Vec<(String, String)>> {
+fn read_plan(path: &PathBuf) -> Result<InstallPlan> {
     let raw = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let v: serde_json::Value = serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
-    let Some(obj) = v.as_object() else {
-        bail!("{} must be a JSON object of answers", path.display());
-    };
-    Ok(obj
-        .iter()
-        .map(|(k, val)| (k.clone(), val.as_str().map(str::to_string).unwrap_or_else(|| val.to_string())))
-        .collect())
+    serde_json::from_str(&raw).with_context(|| format!("{} isn't a valid install plan", path.display()))
+}
+
+/// A JSON object of survey answers, `{"id": value, …}`, keeping each value's
+/// type.
+fn read_answers(path: &PathBuf) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let raw = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    match serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))? {
+        serde_json::Value::Object(map) => Ok(map),
+        _ => bail!("{} must be a JSON object of answers", path.display()),
+    }
 }
