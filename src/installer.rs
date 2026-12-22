@@ -115,48 +115,16 @@ pub fn is_uefi() -> bool {
     Path::new("/sys/firmware/efi").exists()
 }
 
-/// Whether Arch's servers are reachable over HTTPS, which is what the install
-/// needs. Not `ping`: many networks drop ICMP while the web works, and a single
-/// lost packet used to fail the whole install. One try; see [`wait_online`].
-fn is_online() -> bool {
-    let https = std::process::Command::new("curl")
-        .args(["-fsS", "-o", "/dev/null", "--max-time", "5", "-I", "https://archlinux.org"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    https
-        || std::process::Command::new("ping")
-            .args(["-c", "1", "-W", "2", "archlinux.org"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-}
-
-/// Waits up to `secs` for the network: right after boot, DHCP and DNS may
-/// still be settling when the installer starts.
-fn wait_online(secs: u64) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    loop {
-        if is_online() {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(2));
-    }
-}
-
 /// The base system is downloaded during install, so fail early and clearly.
 fn ensure_online(ctx: &Ctx) -> Result<()> {
     step("Checking internet connection");
     if ctx.dry_run {
         return Ok(());
     }
-    if !wait_online(30) {
+    if !crate::live::wait_online(30) {
         bail!(
             "No internet connection. Connect to Wi-Fi or plug in an Ethernet cable, then try again: \
-             the base system is downloaded during install."
+             the package databases and the setup's packages are downloaded during install."
         );
     }
     println!("  · online");

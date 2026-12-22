@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
 use manifest_os::events;
 use manifest_os::installer;
+use manifest_os::live;
 use manifest_os::plan::{Account, InstallPlan};
 use std::path::PathBuf;
 
@@ -63,10 +64,43 @@ enum Command {
         #[arg(long)]
         no_reboot: bool,
     },
+    /// Whether this machine is online, and its Wi-Fi device if it has one.
+    /// Live system only: nothing here touches an installed system.
+    Network {
+        /// Print JSON, for front-ends (docs/front-ends.md).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wi-Fi on the live system, through iwd.
+    Wifi {
+        #[command(subcommand)]
+        action: WifiAction,
+    },
     /// Print the base system's packages, one per line. iso/build.sh puts them
     /// (with their dependencies) on the ISO, so installs don't download them.
     #[command(hide = true)]
     IsoPackages,
+}
+
+#[derive(Subcommand)]
+enum WifiAction {
+    /// Scan, and list the networks in range, strongest first.
+    Scan {
+        /// Print JSON, for front-ends.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Join a network. A password is read from standard input (one line), so
+    /// it never shows up in the process list: `printf '%s\n' "$pw" | manifest-os
+    /// wifi connect Home --passphrase-stdin`.
+    Connect {
+        ssid: String,
+        #[arg(long)]
+        passphrase_stdin: bool,
+        /// Print JSON, for front-ends.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() {
@@ -80,6 +114,54 @@ fn main() {
 
 fn run() -> Result<()> {
     match Cli::parse().command {
+        Command::Network { json } => {
+            let status = live::network_status();
+            if json {
+                println!("{}", serde_json::to_string(&status)?);
+            } else {
+                println!("online: {}", if status.online { "yes" } else { "no" });
+                match &status.wifi {
+                    Some(w) if w.hard_blocked => println!("wifi: {} (turned off by a switch or key)", w.name),
+                    Some(w) => println!("wifi: {}", w.name),
+                    None => println!("wifi: none"),
+                }
+            }
+            Ok(())
+        }
+        Command::Wifi { action } => {
+            let dev = live::wifi_device().context("this machine has no Wi-Fi device")?;
+            match action {
+                WifiAction::Scan { json } => {
+                    let nets = live::wifi_scan(&dev)?;
+                    if json {
+                        println!("{}", serde_json::to_string(&nets)?);
+                    } else {
+                        for n in &nets {
+                            let mark = if n.connected { "*" } else { " " };
+                            println!("{mark} {:<32} {:>4} dBm  {}", n.ssid, n.signal_dbm, n.security);
+                        }
+                    }
+                }
+                WifiAction::Connect { ssid, passphrase_stdin, json } => {
+                    let pass = if passphrase_stdin {
+                        let mut line = String::new();
+                        std::io::stdin().read_line(&mut line).context("reading the password")?;
+                        Some(line.trim_end_matches(['\n', '\r']).to_string())
+                    } else {
+                        None
+                    };
+                    let online = live::wifi_connect(&dev, &ssid, pass.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::json!({ "connected": true, "online": online }));
+                    } else if online {
+                        println!("joined {ssid}; online");
+                    } else {
+                        println!("joined {ssid}, but there's no internet yet");
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::IsoPackages => {
             for p in installer::BASE_PACKAGES {
                 println!("{p}");

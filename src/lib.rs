@@ -12,4 +12,5 @@
 pub mod bedrock;
 pub mod events;
 pub mod installer;
+pub mod live;
 pub mod plan;

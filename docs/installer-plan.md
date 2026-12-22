@@ -510,7 +510,11 @@ Each step ends with the VM test passing and a commit.
 
 1. **Decide D1 and D2.** Done: a child process with events on a pipe, and a
    `live` module with JSON subcommands.
-2. **The network page** (1.1), with the live-system code from `main`.
+2. **The network page** (1.1). Done: `manifest_os::live` checks the
+   connection and drives iwd over D-Bus, `manifest-os network` and
+   `manifest-os wifi` print it as JSON, and the page joins secured networks.
+   Tested in the VM with simulated radios (`mac80211_hwsim`), one running an
+   access point.
 3. **The questions page** (1.3). Decide D3 and D4 first. Test it with the
    engine's `examples/reference/survey-demo.json` (text, secret, boolean and
    select questions). Number, multiselect, path and color need a test manifest

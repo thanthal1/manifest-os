@@ -1,28 +1,42 @@
 #!/usr/bin/env bash
 # Boot the newest ISO in a VM, live (no install), and take screenshots of the
-# graphical installer through QEMU's monitor, pressing keys in between.
+# graphical installer, acting on it in between.
 #
-#   scripts/vm-screenshot.sh [--wait SECONDS] [KEYS...]
+#   scripts/vm-screenshot.sh [--wait SECONDS] [--no-net] [ACTIONS...]
 #
 # Takes shot-0.png once the session has had --wait seconds (default 90) to
-# start, then for each KEYS argument presses those keys and takes the next
-# shot. An argument holds QEMU key names separated by '+' for a chord or ','
-# for a sequence: `tab,tab,ret` or `alt+left`.
+# start, then does each action in turn and takes the next shot after it.
+# An action is one of:
 #
-#   scripts/vm-screenshot.sh ret          # the welcome page, then Install
+#   ret | tab,tab,ret | alt+left   keys: QEMU key names, '+' for a chord and
+#                                  ',' for a sequence
+#   click:X,Y                      a left click at X,Y in the screenshot's
+#                                  coordinates (1280x800)
+#   type:TEXT                      type letters, digits, spaces and - _ . @
+#   wait:SECONDS                   wait, then take the shot
+#   exec:COMMAND                   run COMMAND as root inside the VM (through
+#                                  the guest agent) and print its output
 #
-# Shots go to audit-results/vm-shots-<time>/. Needs qemu with KVM, bsdtar,
-# python3 and edk2-ovmf. Build the ISO first (scripts/vm-test.sh builds it).
+# --no-net boots without a network card, to see the offline pages.
+#
+#   scripts/vm-screenshot.sh ret                 # welcome, then Install
+#   scripts/vm-screenshot.sh --no-net 'exec:modprobe mac80211_hwsim' ret
+#
+# Shots and each exec's output go to audit-results/vm-shots-<time>/. Needs
+# qemu with KVM, bsdtar, python3 and edk2-ovmf. Build the ISO first
+# (scripts/vm-test.sh builds it).
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 wait=90
-keys=()
+nic=(-nic user,model=virtio-net-pci)
+actions=()
 while (($#)); do
     case "$1" in
         --wait) wait="$2"; shift ;;
-        -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) keys+=("$1") ;;
+        --no-net) nic=(-nic none) ;;
+        -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) actions+=("$1") ;;
     esac
     shift
 done
@@ -36,44 +50,106 @@ label="$(dd if="$iso" bs=1 skip=32808 count=32 status=none | tr -d ' ')"
 cp /usr/share/edk2/x64/OVMF_VARS.4m.fd "$out/vars.fd"
 
 qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none \
-    -device virtio-vga -nic user,model=virtio-net-pci \
+    -device virtio-vga -device qemu-xhci -device usb-tablet "${nic[@]}" \
     -drive "if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd" \
     -drive "if=pflash,format=raw,file=$out/vars.fd" \
     -drive "file=$iso,if=virtio,format=raw,readonly=on" \
     -kernel "$out/arch/boot/x86_64/vmlinuz-linux" \
     -initrd "$out/arch/boot/x86_64/initramfs-linux.img" \
     -append "archisobasedir=arch archisolabel=$label console=ttyS0,115200 console=tty0" \
+    -device virtio-serial \
+    -chardev "socket,path=$out/qga.sock,server=on,wait=off,id=qga0" \
+    -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
     -serial "file:$out/serial.log" -qmp "unix:$out/qmp.sock,server,nowait" &
 vm=$!
 trap 'kill "$vm" 2>/dev/null || true' EXIT
 
 echo "booting $iso; shots in $out"
-python3 -I - "$out" "$wait" "${keys[@]}" <<'PY'
-import json, socket, sys, time
-out, wait, keys = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
-for _ in range(100):
-    try:
-        s = socket.socket(socket.AF_UNIX); s.connect(f"{out}/qmp.sock"); break
-    except OSError:
-        time.sleep(0.2)
-f = s.makefile("rw")
-def cmd(name, **args):
+python3 -I - "$out" "$wait" "${actions[@]}" <<'PY'
+import base64, json, socket, sys, time
+out, wait, actions = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
+
+def connect(path):
+    for _ in range(100):
+        try:
+            s = socket.socket(socket.AF_UNIX); s.connect(path)
+            s.settimeout(120)  # a guest agent that never answers mustn't hang the run
+            return s.makefile("rw")
+        except OSError:
+            time.sleep(0.2)
+    raise SystemExit(f"couldn't connect to {path}")
+
+def call(f, name, **args):
     f.write(json.dumps({"execute": name, "arguments": args}) + "\n"); f.flush()
     while True:
         r = json.loads(f.readline())
         if "return" in r or "error" in r:
             return r
-json.loads(f.readline()); cmd("qmp_capabilities")
+
+qmp = connect(f"{out}/qmp.sock")
+json.loads(qmp.readline()); call(qmp, "qmp_capabilities")
 time.sleep(wait)
+
 def shot(i):
     path = f"{out}/shot-{i}.png"
-    r = cmd("screendump", filename=path, format="png")
+    r = call(qmp, "screendump", filename=path, format="png")
     print(path if "return" in r else f"screendump failed: {r}")
+
+def keys(chords):
+    for chord in chords:
+        call(qmp, "send-key", keys=[{"type": "qcode", "data": k} for k in chord])
+        time.sleep(0.15)
+
+def typed(text):
+    names = {" ": "spc", "-": "minus", "_": "minus", ".": "dot", "@": "2"}
+    shifted = set("_@") | {c for c in text if c.isupper()}
+    for c in text:
+        k = names.get(c, c.lower())
+        keys([["shift", k] if c in shifted else [k]])
+
+def click(x, y):
+    # usb-tablet is absolute: 0..32767 across the 1280x800 screen.
+    ax, ay = int(x * 32767 / 1280), int(y * 32767 / 800)
+    move = [{"type": "abs", "data": {"axis": "x", "value": ax}}, {"type": "abs", "data": {"axis": "y", "value": ay}}]
+    call(qmp, "input-send-event", events=move)
+    time.sleep(0.1)
+    for down in (True, False):
+        call(qmp, "input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+        time.sleep(0.05)
+
+qga = None
+def guest(command, n):
+    global qga
+    if qga is None:
+        qga = connect(f"{out}/qga.sock")
+        call(qga, "guest-sync", id=1)
+    r = call(qga, "guest-exec", path="/bin/sh", arg=["-c", command], **{"capture-output": True})
+    if "error" in r:
+        raise SystemExit(f"guest-exec failed: {r}")
+    pid = r["return"]["pid"]
+    while True:
+        st = call(qga, "guest-exec-status", pid=pid)["return"]
+        if st.get("exited"):
+            break
+        time.sleep(0.5)
+    text = "".join(base64.b64decode(st.get(k, "")).decode(errors="replace") for k in ("out-data", "err-data"))
+    with open(f"{out}/exec-{n}.txt", "w") as f:
+        f.write(f"$ {command}\n{text}exit {st.get('exitcode')}\n")
+    print(f"exec ({st.get('exitcode')}): {command}\n" + "".join("  " + l + "\n" for l in text.splitlines()))
+
 shot(0)
-for i, k in enumerate(keys, 1):
-    for chord in k.split(","):
-        cmd("send-key", keys=[{"type": "qcode", "data": key} for key in chord.split("+")])
-        time.sleep(0.4)
+for i, a in enumerate(actions, 1):
+    kind, _, arg = a.partition(":")
+    if kind == "click":
+        click(*map(float, arg.split(",")))
+    elif kind == "type":
+        typed(arg)
+    elif kind == "wait":
+        time.sleep(float(arg))
+    elif kind == "exec":
+        guest(arg, i)
+    else:
+        keys([chord.split("+") for chord in a.split(",")])
     time.sleep(2.5)
     shot(i)
 PY

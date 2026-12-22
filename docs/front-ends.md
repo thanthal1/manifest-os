@@ -29,6 +29,31 @@ Each problem names the question's `id` and a `message` a person can read
 ("`blue` must be one of: dark, light"). Draw the questions with the widgets in
 [design.md](design.md#layout-of-the-installer).
 
+## The live system: the network
+
+Before an install, a front-end checks that the machine is online and, if it
+isn't, offers Wi-Fi. This is the live system only: nothing here configures the
+installed system. Live-system code lives in `manifest_os::live`, and each
+function is also a command that prints JSON:
+
+| Need | Rust (`manifest_os::live`) | Any language |
+|---|---|---|
+| Online, and the Wi-Fi device if any | `network_status()` | `manifest-os network --json` → `{"online":false,"wifi":{"name":"wlan0","hard_blocked":false}}` (`wifi` is `null` without a device) |
+| The networks in range, strongest first | `wifi_scan(dev)` | `manifest-os wifi scan --json` → `[{"ssid":"Home","security":"psk","signal_dbm":-48,"bars":4,"connected":false,"known":false}]` |
+| Join a network | `wifi_connect(dev, ssid, passphrase)` → whether it's online after | `printf '%s\n' "$pw" \| manifest-os wifi connect Home --passphrase-stdin --json` → `{"connected":true,"online":true}` |
+
+- `security` is iwd's type: `open`, `psk` (a password), `8021x` (enterprise,
+  not joinable from here yet) or `wep` (not supported by iwd).
+- `hard_blocked` means the radio is off by a switch or key; ask the person to
+  turn it on. Soft blocks are cleared automatically.
+- A password is read from standard input, never from an argument, so it
+  doesn't show in the process list. iwd keeps it in its own file (mode 0600)
+  on the live system. A wrong one isn't kept.
+- Joined but not online (`"online":false`) is possible: no DHCP yet, or a
+  captive portal.
+- The commands refuse to run where NetworkManager manages Wi-Fi, since iwd and
+  NetworkManager would fight over the card. They're for the live ISO.
+
 ## The install plan
 
 A JSON object. Only `disk` and `manifest` are required. Unknown fields are an

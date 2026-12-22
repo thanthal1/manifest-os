@@ -95,13 +95,15 @@ scripts/vm-test.sh --bios       # legacy BIOS
 3. **Disk features, one per step**: alongside Windows, LUKS, LVM, RAID1, swap
    options. These rightly belong here.
 4. **Front-ends**: the GTK installer (`manifest-gui`) has started. The live ISO
-   opens it on the first console, and it shows the welcome page and the
-   bundled setups, as the engine describes them. Next come the questions, disk,
+   opens it on the first console. It has the welcome page, the network page
+   (shown only when offline; it joins Wi-Fi through iwd) and the bundled
+   setups, as the engine describes them. Next come the questions, disk,
    account, review and progress pages, which write a plan and run
    `provision`, then the TUI. `main`'s pages are a reference
    (`git show main:src/bin/manifest-gui/main.rs`), not a port: they ran the
    install in-process. `scripts/vm-screenshot.sh` boots the ISO and
-   screenshots the installer, pressing keys in between.
+   screenshots the installer, pressing keys, clicking, typing and running
+   commands inside the VM in between.
 5. **System Snapshots, packaging, the marketplace.**
 
 The next stretch of work, page by page, with the architecture decisions still

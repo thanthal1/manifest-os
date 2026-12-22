@@ -36,10 +36,11 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-# The graphical installer only (feature `gui`). libadwaita v1_4 brings the rows
-# docs/design.md maps survey questions to (SwitchRow, SpinRow, …).
+# The graphical installer only (feature `gui`). libadwaita v1_5 brings the rows
+# docs/design.md maps survey questions to (SwitchRow, SpinRow, …) and
+# AlertDialog.
 gtk4 = { version = "0.11", optional = true, features = ["v4_12"] }
-libadwaita = { version = "0.9", optional = true, features = ["v1_4"] }
+libadwaita = { version = "0.9", optional = true, features = ["v1_5"] }
 
 [profile.release]
 strip = true
