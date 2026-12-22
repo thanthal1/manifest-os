@@ -12,6 +12,8 @@
 #                                  ',' for a sequence
 #   click:X,Y                      a left click at X,Y in the screenshot's
 #                                  coordinates (1280x800)
+#   scroll:X,Y,N                   turn the mouse wheel N notches at X,Y
+#                                  (down; a negative N scrolls up)
 #   type:TEXT                      type letters, digits, spaces and - _ . @
 #   wait:SECONDS                   wait, then take the shot
 #   exec:COMMAND                   run COMMAND as root inside the VM (through
@@ -107,15 +109,26 @@ def typed(text):
         k = names.get(c, c.lower())
         keys([["shift", k] if c in shifted else [k]])
 
-def click(x, y):
+def point(x, y):
     # usb-tablet is absolute: 0..32767 across the 1280x800 screen.
     ax, ay = int(x * 32767 / 1280), int(y * 32767 / 800)
     move = [{"type": "abs", "data": {"axis": "x", "value": ax}}, {"type": "abs", "data": {"axis": "y", "value": ay}}]
     call(qmp, "input-send-event", events=move)
     time.sleep(0.1)
-    for down in (True, False):
-        call(qmp, "input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
-        time.sleep(0.05)
+
+def press(button, times=1):
+    for _ in range(times):
+        for down in (True, False):
+            call(qmp, "input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+            time.sleep(0.05)
+
+def click(x, y):
+    point(x, y)
+    press("left")
+
+def scroll(x, y, ticks):
+    point(x, y)
+    press("wheel-down" if ticks > 0 else "wheel-up", abs(int(ticks)))
 
 qga = None
 def guest(command, n):
@@ -142,6 +155,8 @@ for i, a in enumerate(actions, 1):
     kind, _, arg = a.partition(":")
     if kind == "click":
         click(*map(float, arg.split(",")))
+    elif kind == "scroll":
+        scroll(*map(float, arg.split(",")))
     elif kind == "type":
         typed(arg)
     elif kind == "wait":

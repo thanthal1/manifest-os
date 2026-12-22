@@ -24,9 +24,13 @@ the answers, all through the engine, never by reading the manifest itself:
 | What it builds: name, description, desktop, kernel, strata, package count, survey | `manifest::describe::summary(raw)` | `manifest describe FILE` (JSON on stdout) |
 | Just the survey questions | `manifest::survey::questions(raw)` | the `survey` field of `manifest describe` |
 | Check answers by the install's own rules | `manifest::survey::check_answers(&questions, &answers)` | `manifest describe FILE --answers a.json`: a `problems` list, and exit code 1 if it isn't empty |
+| Check one answer, as a row is filled in | `manifest::survey::check_answer(&question, &answer)` | |
+| The questions under their headings | `manifest::survey::sections(&questions)` | each question's `section`; a section's questions are consecutive |
+| Which questions are asked, given the answers so far | `manifest::survey::asked(&questions, &answers)` | each question's `when`, which `--answers` applies: a question that isn't asked is never a problem |
 
 Each problem names the question's `id` and a `message` a person can read
-("`blue` must be one of: dark, light"). Draw the questions with the widgets in
+("`blue` must be one of: dark, light"). Put only the asked questions'
+answers in the plan, and recompute what's asked whenever an answer changes. Draw the questions with the widgets in
 [design.md](design.md#layout-of-the-installer).
 
 ## The live system: the network

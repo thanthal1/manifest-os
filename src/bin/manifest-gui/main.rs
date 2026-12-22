@@ -74,12 +74,22 @@ fn apply_hidpi() {
 /// A page: a header bar (NavigationView adds the Back button), and the body in
 /// a scrolled, width-clamped column.
 fn page(title: &str, tag: &str, body: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
-    page_parts(title, tag, body).0
+    page_parts(title, tag, body).page
 }
 
-/// [`page`], also handing back its header bar (for buttons of its own) and
-/// the overlay its toasts go in.
-fn page_parts(title: &str, tag: &str, body: &impl IsA<gtk::Widget>) -> (adw::NavigationPage, adw::HeaderBar, adw::ToastOverlay) {
+/// A page and the parts of it that other code adds to.
+struct Page {
+    page: adw::NavigationPage,
+    /// For buttons of the page's own.
+    header: adw::HeaderBar,
+    /// Where its toasts go.
+    toasts: adw::ToastOverlay,
+    /// For a bottom bar.
+    view: adw::ToolbarView,
+}
+
+/// [`page`], also handing back the parts of it other code adds to.
+fn page_parts(title: &str, tag: &str, body: &impl IsA<gtk::Widget>) -> Page {
     let clamp = adw::Clamp::builder().maximum_size(720).child(body).build();
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -92,7 +102,18 @@ fn page_parts(title: &str, tag: &str, body: &impl IsA<gtk::Widget>) -> (adw::Nav
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(&toasts));
-    (adw::NavigationPage::builder().title(title).tag(tag).child(&view).build(), header, toasts)
+    let page = adw::NavigationPage::builder().title(title).tag(tag).child(&view).build();
+    Page { page, header, toasts, view }
+}
+
+/// A bar along the bottom of `page` holding its Continue button, so it's
+/// always in reach however long the page is.
+fn continue_bar(page: &Page, label: &str) -> gtk::Button {
+    let next = pill(label, true);
+    next.set_margin_top(12);
+    next.set_margin_bottom(12);
+    page.view.add_bottom_bar(&next);
+    next
 }
 
 /// Run `job` on a worker thread, then `done` with its result on the GTK main
@@ -186,7 +207,7 @@ fn welcome_page(app: &adw::Application, nav: &adw::NavigationView) -> adw::Navig
             button.set_sensitive(true);
             button.set_label("Install Manifest OS");
             if status.online {
-                nav.push(&choose_page());
+                nav.push(&choose_page(&nav));
             } else {
                 nav.push(&network_page(&nav, status));
             }
@@ -213,7 +234,7 @@ fn welcome_page(app: &adw::Application, nav: &adw::NavigationView) -> adw::Navig
 /// connection. Joining a network here is for the live system only.
 fn network_page(nav: &adw::NavigationView, status: live::NetworkStatus) -> adw::NavigationPage {
     let body = column();
-    let (page, header, toasts) = page_parts("Connect to the internet", "network", &body);
+    let Page { page, header, toasts, .. } = page_parts("Connect to the internet", "network", &body);
     match &status.wifi {
         None => body.append(&no_connection(
             nav,
@@ -251,7 +272,7 @@ fn no_connection(
         background(live::network_status, move |now| {
             button.set_sensitive(true);
             if now.online {
-                nav.push(&choose_page());
+                nav.push(&choose_page(&nav));
             } else if now.wifi.is_some() != before || now.wifi.as_ref().is_some_and(|w| !w.hard_blocked) {
                 // Something changed (a Wi-Fi device appeared, or was turned
                 // on): show the page for what's there now.
@@ -293,7 +314,7 @@ fn wifi_networks(nav: &adw::NavigationView, body: &gtk::Box, header: &adw::Heade
             background(live::is_online, move |online| {
                 button.set_sensitive(true);
                 if online {
-                    nav.push(&choose_page());
+                    nav.push(&choose_page(&nav));
                 } else {
                     toast(&toasts, "Still no connection.");
                 }
@@ -419,7 +440,7 @@ fn join(wifi: Rc<Wifi>, ssid: &str, pass: Option<String>) {
     background(move || live::wifi_connect(&dev, &s, pass.as_deref()), move |joined| {
         wifi.list.set_sensitive(true);
         match joined {
-            Ok(true) => wifi.nav.push(&choose_page()),
+            Ok(true) => wifi.nav.push(&choose_page(&wifi.nav)),
             Ok(false) => {
                 toast(&wifi.toasts, &format!("Joined {ssid}, but there's no internet yet. Try again in a moment."));
                 scan_networks(wifi.clone());
@@ -472,7 +493,7 @@ fn bundled_setups(dir: &Path) -> Vec<Setup> {
     setups
 }
 
-fn choose_page() -> adw::NavigationPage {
+fn choose_page(nav: &adw::NavigationView) -> adw::NavigationPage {
     let body = column();
     body.append(&heading(
         "Choose a setup",
@@ -493,13 +514,13 @@ fn choose_page() -> adw::NavigationPage {
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
     list.add_css_class("boxed-list");
     for setup in &setups {
-        list.append(&setup_row(setup));
+        list.append(&setup_row(nav, setup));
     }
     body.append(&list);
     page("Choose a setup", "choose", &body)
 }
 
-fn setup_row(setup: &Setup) -> adw::ActionRow {
+fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(glib::markup_escape_text(&setup.title())).build();
     match &setup.summary {
         Ok(s) => {
@@ -510,6 +531,17 @@ fn setup_row(setup: &Setup) -> adw::ActionRow {
                 tag.add_css_class("dim-label");
                 row.add_suffix(&tag);
             }
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            row.set_activatable(true);
+            let (nav, path, title, survey) = (nav.clone(), setup.path.clone(), setup.title(), s.survey.clone());
+            row.connect_activated(move |_| {
+                let choices = Choices { manifest: path.clone(), answers: serde_json::Map::new() };
+                if survey.is_empty() {
+                    nav.push(&next_page(choices, &[]));
+                } else {
+                    nav.push(&questions_page(&nav, &title, survey.clone(), choices));
+                }
+            });
         }
         Err(e) => {
             row.set_subtitle(&glib::markup_escape_text(&format!("Can't be installed: {e}")));
@@ -518,4 +550,399 @@ fn setup_row(setup: &Setup) -> adw::ActionRow {
         }
     }
     row
+}
+
+// ---------------------------------------------------------------------------
+// The setup's questions
+// ---------------------------------------------------------------------------
+
+use manifest::manifest::Question;
+use manifest::survey;
+use serde_json::{Map, Value};
+use std::cell::Cell;
+
+/// What the person has chosen so far: what becomes the install plan.
+#[derive(Clone)]
+struct Choices {
+    manifest: PathBuf,
+    answers: Map<String, Value>,
+}
+
+/// The setup's survey, drawn and checked by the engine's rules: questions
+/// under their section headings, each asked only `when` earlier answers
+/// match, recomputed as answers change (docs/installer-plan.md, D3 and D4).
+fn questions_page(nav: &adw::NavigationView, setup: &str, questions: Vec<Question>, choices: Choices) -> adw::NavigationPage {
+    let body = column();
+    body.append(&heading(
+        &format!("Set up {setup}"),
+        "Your answers decide what's installed and how it's set up. Nothing changes on this computer until you start the install.",
+    ));
+    let form = Form::new(questions);
+    for (group, _) in &form.groups {
+        body.append(group);
+    }
+    let parts = page_parts("Questions", "questions", &body);
+    let next = continue_bar(&parts, "Continue");
+    let (nav, toasts) = (nav.clone(), parts.toasts.clone());
+    next.connect_clicked(move |_| {
+        let answers = form.asked_answers();
+        let problems = survey::check_answers(&form.questions, &answers);
+        for i in 0..form.items.len() {
+            form.show_problem(i, None);
+        }
+        let mut first = None;
+        for p in &problems {
+            if let Some(i) = form.questions.iter().position(|q| q.id == p.id) {
+                form.show_problem(i, Some(&p.message));
+                first = first.or(Some(i));
+            }
+        }
+        if let Some(i) = first {
+            // Focusing the row scrolls it into view.
+            form.items[i].row.grab_focus();
+            toast(&toasts, "Some answers need another look.");
+            return;
+        }
+        let mut choices = choices.clone();
+        choices.answers = answers;
+        nav.push(&next_page(choices, &form.questions));
+    });
+    parts.page
+}
+
+/// The questions on the page and what's drawn for each.
+struct Form {
+    questions: Vec<Question>,
+    items: Vec<Item>,
+    /// Each section's group and the questions in it.
+    groups: Vec<(adw::PreferencesGroup, Vec<usize>)>,
+}
+
+/// One question's widgets.
+struct Item {
+    /// The question's row, hidden while the question isn't asked.
+    row: gtk::Widget,
+    /// The line under the row: its problem, if it has one, or else (for
+    /// entries, which have no subtitle) its description.
+    note: adw::PreferencesRow,
+    note_label: gtk::Label,
+    /// An entry, typed into: its problem shows once the person leaves it, not
+    /// mid-word, and its description goes in the note.
+    entry: bool,
+    description: Option<String>,
+    has_problem: Cell<bool>,
+    /// The answer as the plan holds it (types kept), or `None` when empty.
+    value: Box<dyn Fn() -> Option<Value>>,
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    /// The answer changed.
+    Edited,
+    /// The person left an entry.
+    Left,
+}
+
+impl Form {
+    fn new(questions: Vec<Question>) -> Rc<Form> {
+        Rc::new_cyclic(|form: &std::rc::Weak<Form>| {
+            let mut items = Vec::new();
+            let mut groups: Vec<(adw::PreferencesGroup, Vec<usize>)> = Vec::new();
+            let mut i = 0;
+            for section in survey::sections(&questions) {
+                let group = adw::PreferencesGroup::new();
+                if let Some(title) = section.title {
+                    group.set_title(&glib::markup_escape_text(title));
+                }
+                let mut members = Vec::new();
+                for q in section.questions {
+                    let form = form.clone();
+                    let changed = Rc::new(move |change| {
+                        if let Some(form) = form.upgrade() {
+                            form.changed(i, change);
+                        }
+                    });
+                    let item = question_row(q, changed);
+                    group.add(&item.row);
+                    group.add(&item.note);
+                    items.push(item);
+                    members.push(i);
+                    i += 1;
+                }
+                groups.push((group, members));
+            }
+            let form = Form { questions, items, groups };
+            for i in 0..form.items.len() {
+                form.show_problem(i, None);
+            }
+            form.refresh();
+            form
+        })
+    }
+
+    /// Every answer given, asked or not.
+    fn answers(&self) -> Map<String, Value> {
+        self.questions
+            .iter()
+            .zip(&self.items)
+            .filter_map(|(q, item)| (item.value)().map(|v| (q.id.clone(), v)))
+            .collect()
+    }
+
+    /// The answers to the questions that are asked: what goes in the plan.
+    fn asked_answers(&self) -> Map<String, Value> {
+        let all = self.answers();
+        let asked = survey::asked(&self.questions, &all);
+        self.questions
+            .iter()
+            .zip(asked)
+            .filter(|(_, shown)| *shown)
+            .filter_map(|(q, _)| all.get(&q.id).map(|v| (q.id.clone(), v.clone())))
+            .collect()
+    }
+
+    /// Show the questions that are asked, given the answers now, and hide
+    /// the rest (and any section left empty).
+    fn refresh(&self) {
+        let asked = survey::asked(&self.questions, &self.answers());
+        for (i, (item, shown)) in self.items.iter().zip(&asked).enumerate() {
+            item.row.set_visible(*shown);
+            if !shown && item.has_problem.get() {
+                self.show_problem(i, None);
+            }
+            item.note.set_visible(*shown && !item.note_label.text().is_empty());
+        }
+        for (group, members) in &self.groups {
+            group.set_visible(members.iter().any(|&i| asked[i]));
+        }
+    }
+
+    fn changed(&self, i: usize, change: Change) {
+        self.refresh();
+        let item = &self.items[i];
+        match change {
+            Change::Edited if item.entry && !item.has_problem.get() => {}
+            _ => self.check(i),
+        }
+    }
+
+    /// Check one answer by the question's own rules. An empty answer isn't
+    /// checked here: Continue says which required ones are missing.
+    fn check(&self, i: usize) {
+        let problem = (self.items[i].value)().and_then(|v| survey::check_answer(&self.questions[i], &v));
+        self.show_problem(i, problem.as_deref());
+    }
+
+    fn show_problem(&self, i: usize, problem: Option<&str>) {
+        let item = &self.items[i];
+        item.has_problem.set(problem.is_some());
+        let note = match problem {
+            Some(p) => {
+                item.note_label.remove_css_class("dim-label");
+                item.note_label.add_css_class("error");
+                p.to_string()
+            }
+            None => {
+                item.note_label.remove_css_class("error");
+                item.note_label.add_css_class("dim-label");
+                if item.entry { item.description.clone().unwrap_or_default() } else { String::new() }
+            }
+        };
+        if item.entry {
+            if problem.is_some() { item.row.add_css_class("error") } else { item.row.remove_css_class("error") }
+        }
+        item.note_label.set_text(&note);
+        item.note.set_visible(item.row.is_visible() && !note.is_empty());
+    }
+}
+
+/// The widget for a question's type (docs/design.md), with its default
+/// filled in. `changed` is told when the answer changes, or an entry is left.
+fn question_row(q: &Question, changed: Rc<dyn Fn(Change)>) -> Item {
+    let title = glib::markup_escape_text(&q.label);
+    let description = q.description.clone().filter(|d| !d.trim().is_empty());
+    let subtitle = description.as_deref().map(glib::markup_escape_text).unwrap_or_default();
+    let default = q.default.clone();
+    let default_text = default.as_ref().map(value_text);
+
+    let (row, entry, value): (gtk::Widget, bool, Box<dyn Fn() -> Option<Value>>) = match q.qtype.as_str() {
+        "boolean" => {
+            let r = adw::SwitchRow::builder().title(title).subtitle(subtitle).build();
+            r.set_active(matches!(default, Some(Value::Bool(true))) || default_text.as_deref() == Some("true"));
+            let c = changed.clone();
+            r.connect_active_notify(move |_| c(Change::Edited));
+            let r2 = r.clone();
+            (r.upcast(), false, Box::new(move || Some(Value::Bool(r2.is_active()))))
+        }
+        "select" => {
+            let options = q.options.clone();
+            let names: Vec<&str> = options.iter().map(String::as_str).collect();
+            let r = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(&names)).build();
+            if let Some(at) = default_text.as_ref().and_then(|d| options.iter().position(|o| o == d)) {
+                r.set_selected(at as u32);
+            }
+            let c = changed.clone();
+            r.connect_selected_notify(move |_| c(Change::Edited));
+            let r2 = r.clone();
+            (r.upcast(), false, Box::new(move || options.get(r2.selected() as usize).map(|o| Value::String(o.clone()))))
+        }
+        "multiselect" => {
+            let r = adw::ExpanderRow::builder().title(title).subtitle(subtitle).expanded(true).build();
+            let picked: Vec<String> = match &default {
+                Some(Value::Array(items)) => items.iter().map(value_text).collect(),
+                Some(other) => value_text(other).split_whitespace().map(str::to_string).collect(),
+                None => Vec::new(),
+            };
+            let mut switches = Vec::new();
+            for option in &q.options {
+                let s = adw::SwitchRow::builder().title(glib::markup_escape_text(option)).build();
+                s.set_active(picked.contains(option));
+                let c = changed.clone();
+                s.connect_active_notify(move |_| c(Change::Edited));
+                r.add_row(&s);
+                switches.push((option.clone(), s));
+            }
+            let value = move || {
+                let on: Vec<Value> =
+                    switches.iter().filter(|(_, s)| s.is_active()).map(|(o, _)| Value::String(o.clone())).collect();
+                (!on.is_empty()).then_some(Value::Array(on))
+            };
+            (r.upcast(), false, Box::new(value))
+        }
+        "number" => {
+            let whole = match &default {
+                Some(Value::Number(n)) => n.is_i64() || n.is_u64(),
+                _ => true,
+            } && q.min.is_none_or(|m| m.fract() == 0.0)
+                && q.max.is_none_or(|m| m.fract() == 0.0);
+            let (min, max) = (q.min.unwrap_or(-1e9), q.max.unwrap_or(1e9));
+            let r = adw::SpinRow::with_range(min, max, if whole { 1.0 } else { 0.1 });
+            r.set_title(&title);
+            r.set_subtitle(&subtitle);
+            r.set_digits(if whole { 0 } else { 2 });
+            let start = default_text.as_ref().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0);
+            r.set_value(start.clamp(min, max));
+            let c = changed.clone();
+            r.connect_value_notify(move |_| c(Change::Edited));
+            let r2 = r.clone();
+            let value = move || {
+                let v = r2.value();
+                Some(if whole { Value::from(v.round() as i64) } else { serde_json::Number::from_f64(v).map(Value::Number)? })
+            };
+            (r.upcast(), false, Box::new(value))
+        }
+        "color" => {
+            let r = adw::ActionRow::builder().title(title).subtitle(subtitle).build();
+            let button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
+            button.set_valign(gtk::Align::Center);
+            if let Some(rgba) = default_text.as_ref().and_then(|d| gtk::gdk::RGBA::parse(d.as_str()).ok()) {
+                button.set_rgba(&rgba);
+            }
+            r.add_suffix(&button);
+            let c = changed.clone();
+            button.connect_rgba_notify(move |_| c(Change::Edited));
+            let value = move || {
+                let c = button.rgba();
+                let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+                Some(Value::String(format!("#{:02x}{:02x}{:02x}", byte(c.red()), byte(c.green()), byte(c.blue()))))
+            };
+            (r.upcast(), false, Box::new(value))
+        }
+        // text, path, secret, and any type the engine adds later: typed in.
+        other => {
+            let r: adw::EntryRow = if other == "secret" {
+                adw::PasswordEntryRow::builder().title(title).build().upcast()
+            } else {
+                adw::EntryRow::builder().title(title).build()
+            };
+            if let Some(d) = &default_text {
+                r.set_text(d);
+            }
+            if other == "path" {
+                let pick = gtk::Button::from_icon_name("document-open-symbolic");
+                pick.set_valign(gtk::Align::Center);
+                pick.add_css_class("flat");
+                pick.set_tooltip_text(Some("Choose a file"));
+                let r2 = r.clone();
+                pick.connect_clicked(move |_| {
+                    let r3 = r2.clone();
+                    gtk::FileDialog::new().open(
+                        r2.root().and_downcast_ref::<gtk::Window>(),
+                        gtk::gio::Cancellable::NONE,
+                        move |file| {
+                            if let Some(path) = file.ok().and_then(|f| f.path()) {
+                                r3.set_text(&path.to_string_lossy());
+                            }
+                        },
+                    );
+                });
+                r.add_suffix(&pick);
+            }
+            let c = changed.clone();
+            r.connect_changed(move |_| c(Change::Edited));
+            let c = changed.clone();
+            r.connect_entry_activated(move |_| c(Change::Left));
+            let leave = gtk::EventControllerFocus::new();
+            let c = changed.clone();
+            leave.connect_leave(move |_| c(Change::Left));
+            r.add_controller(leave);
+            let r2 = r.clone();
+            let value = move || {
+                let t = r2.text();
+                (!t.is_empty()).then(|| Value::String(t.to_string()))
+            };
+            (r.upcast(), true, Box::new(value))
+        }
+    };
+
+    let note_label = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    note_label.add_css_class("caption");
+    let note = adw::PreferencesRow::builder().child(&note_label).activatable(false).focusable(false).build();
+    Item { row, note, note_label, entry, description, has_problem: Cell::new(false), value }
+}
+
+/// A JSON value as the text an entry shows.
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Next: the disk (not built yet)
+// ---------------------------------------------------------------------------
+
+/// Stands in for the disk page until it's built: shows what's been chosen,
+/// with secrets hidden.
+fn next_page(choices: Choices, questions: &[Question]) -> adw::NavigationPage {
+    let shown: Map<String, Value> = choices
+        .answers
+        .iter()
+        .map(|(id, v)| {
+            let secret = questions.iter().any(|q| &q.id == id && q.qtype == "secret");
+            (id.clone(), if secret { Value::String("••••••".into()) } else { v.clone() })
+        })
+        .collect();
+    let plan = serde_json::json!({ "manifest": choices.manifest, "answers": shown });
+    let text = gtk::Label::builder()
+        .label(serde_json::to_string_pretty(&plan).unwrap_or_default())
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    text.add_css_class("monospace");
+    let status = adw::StatusPage::builder()
+        .icon_name("drive-harddisk-symbolic")
+        .title("Choosing a disk comes next")
+        .description("That page isn't built yet. So far the plan holds:")
+        .child(&text)
+        .build();
+    page("Disk", "disk", &status)
 }

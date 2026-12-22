@@ -73,7 +73,9 @@ The logo is the manifest's braces: `{ }`.
   | `number` | `AdwSpinRow`, bounded by `min` and `max` |
   | `color` | a row with a `GtkColorDialogButton` |
 
-  Each question's `description` is the row's subtitle. Nothing on the page is
+  Each question's `description` is the row's subtitle (under the row, for
+  entries, which have none). Each `section` is a group with its heading, and
+  a question whose `when` doesn't hold is hidden. Nothing on the page is
   hardcoded per desktop or driver, and answers are checked by the engine's own
   rules (required, pattern, options, min and max), not the installer's.
 - **Review shows the manifest that will be applied**, as text, plus a plain

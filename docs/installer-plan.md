@@ -234,6 +234,18 @@ The options were:
 4. **One page per question, or a few per page**, chosen by the front-end. No
    engine change, but long surveys get slow to click through.
 
+**Decided: options 2 and 3, sections and questions that depend on others,**
+both in the engine (`manifest` 30d385b). A question's `section` is its
+heading, and a section's questions are kept together. Its `when` asks it only
+when earlier answers match, written like every other `when`; for a
+multiselect, a value matches when it's picked. A question that isn't asked
+takes its default, is never required, and its answer is ignored, both when
+installing and in `check_answers`. `survey::check_survey` rejects a `when`
+that names a later question or a value the question can't take. Front-ends
+get `survey::sections` and `survey::asked` (which questions are asked, given
+the answers so far). The questions page draws a group per section and
+recomputes what's asked on every change.
+
 ### D4. When answers are checked
 
 1. **When the person presses Next.** One `check_answers` call. Problems show
@@ -243,6 +255,13 @@ The options were:
    private, so it would need to become public.
 3. **Both:** each row as it changes, then the whole survey (required
    questions, unknown ids) on Next.
+
+**Decided: option 3, both.** `survey::check_answer` (public now) checks one
+answer. An entry is checked when the person leaves it, and rechecked as they
+type once it shows a problem, so a fix clears it at once; switches, lists,
+numbers and colours are checked as they change. An empty answer isn't
+checked per row. Continue runs `check_answers` for the rest (required
+questions), shows each problem under its row, and focuses the first.
 
 ### D5. Manifests from outside the ISO
 
@@ -515,10 +534,10 @@ Each step ends with the VM test passing and a commit.
    `manifest-os wifi` print it as JSON, and the page joins secured networks.
    Tested in the VM with simulated radios (`mac80211_hwsim`), one running an
    access point.
-3. **The questions page** (1.3). Decide D3 and D4 first. Test it with the
-   engine's `examples/reference/survey-demo.json` (text, secret, boolean and
-   select questions). Number, multiselect, path and color need a test manifest
-   of their own.
+3. **The questions page** (1.3). Done, with D3 and D4 decided. Tested in the
+   VM with `scripts/vm-test/all-question-types.json`, which has a question
+   of every type, in sections, two asked only when others match. Until the
+   disk page exists, Continue shows the plan so far.
 4. **The disk page** (1.4), erasing only.
 5. **The account page** (1.5). Decide D6 and D7 first.
 6. **Review, installing and done** (1.6 to 1.8). Decide D8, D9 and D10 first.

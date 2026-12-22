@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "meta": {
+    "name": "All question types",
+    "description": "A test setup: a survey question of every type, in sections, some asked only when others match."
+  },
+  "survey": [
+    { "id": "hostname", "type": "text", "label": "Computer name", "description": "Lowercase letters, digits and hyphens.",
+      "pattern": "[a-z0-9-]+", "default": "test-box", "required": true, "section": "This computer" },
+    { "id": "swap_gb", "type": "number", "label": "Swap size (GB)", "min": 0, "max": 64, "default": 4, "section": "This computer" },
+    { "id": "wallpaper", "type": "path", "label": "Wallpaper", "description": "A picture file. Leave empty for the default.", "section": "Look" },
+    { "id": "accent", "type": "color", "label": "Accent colour", "default": "#3584e4", "section": "Look" },
+    { "id": "theme", "type": "select", "label": "Theme", "options": ["dark", "light"], "default": "dark", "section": "Look" },
+    { "id": "gaming", "type": "boolean", "label": "Set up gaming", "description": "Installs a game launcher.", "default": false, "section": "Extras" },
+    { "id": "launcher", "type": "select", "label": "Game launcher", "options": ["steam", "lutris"], "section": "Extras", "when": { "gaming": true } },
+    { "id": "apps", "type": "multiselect", "label": "Apps", "options": ["firefox", "obs", "discord"], "default": ["firefox"], "section": "Extras" },
+    { "id": "obs_profile", "type": "text", "label": "OBS profile name", "required": true, "min": 2, "section": "Extras", "when": { "apps": "obs" } },
+    { "id": "vpn_key", "type": "secret", "label": "VPN key", "description": "Leave empty to skip.", "section": "Extras" }
+  ],
+  "packages": ["git"],
+  "conditional": [
+    { "when": { "launcher": "steam" }, "packages": ["steam"] },
+    { "when": { "launcher": "lutris" }, "packages": ["lutris"] }
+  ]
+}
