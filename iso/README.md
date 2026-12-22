@@ -14,12 +14,16 @@ package repo.
 - `manifest-os/packages.x86_64` — packages baked into the live system (Arch's
   releng set + our additions). WiFi is handled by `iwd`, already included.
 - `manifest-os/airootfs/` — the live filesystem overlay:
-  - `usr/local/bin/manifest` and `manifest-os` — the engine CLI and the
-    installer CLI, **baked in at build time** by `build.sh` (not committed)
+  - `usr/local/bin/manifest`, `manifest-os` and `manifest-gui` — the engine
+    CLI, the installer CLI and the graphical installer, **baked in at build
+    time** by `build.sh` (not committed). Without `manifest-gui` the ISO still
+    works and boots to the welcome shell.
   - `usr/share/manifest-os/bedrock/` — Bedrock Linux's installer script, which
     turns each new install into Bedrock; downloaded at build time
-  - `root/.zlogin` — runs `manifest-welcome` on the first console: it brings the
-    network up and shows the `manifest-os provision` command
+  - `root/.zlogin` — on the first console, starts `manifest-gui` in the `cage`
+    kiosk compositor (software-rendered, no GPU needed). When it exits, or with
+    `manifest.text` on the kernel command line, it runs `manifest-welcome`,
+    which brings the network up and shows the `manifest-os provision` command
   - example manifests staged under `usr/share/manifest-os/examples`
 
 ## Building (on an Arch host / the VM, as root)
@@ -29,7 +33,7 @@ checkout of [`manifest`](https://github.com/thanthal1/manifest) — by default a
 sibling clone (`../manifest`), or wherever `MANIFEST_SRC` points.
 
 ```bash
-cargo build --release -p manifest-os -p manifest   # both CLIs
+cargo build --release --features gui -p manifest-os -p manifest   # CLIs + the GTK installer
 sudo ./iso/build.sh                                # mkarchiso -> iso/out/manifestos-*.iso
 ```
 

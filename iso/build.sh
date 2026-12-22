@@ -65,12 +65,25 @@ for name in manifest manifest-os; do
     bin="$target/release/$name"
     [[ -x "$bin" ]] || bin="$repo/dist/$name"
     if [[ ! -x "$bin" ]]; then
-        echo "no $name binary found (build with: cargo build --release -p manifest-os -p manifest)" >&2
+        echo "no $name binary found (build with: cargo build --release --features gui -p manifest-os -p manifest)" >&2
         exit 1
     fi
     install -Dm755 "$bin" "$profile/airootfs/usr/local/bin/$name"
     echo "baked in: $bin"
 done
+
+# Bake in the graphical installer (built with --features gui). Without it the
+# ISO still works: the first console falls back to the welcome shell.
+gui="$target/release/manifest-gui"
+[[ -x "$gui" ]] || gui="$repo/dist/manifest-gui"
+if [[ -x "$gui" ]]; then
+    install -Dm755 "$gui" "$profile/airootfs/usr/local/bin/manifest-gui"
+    echo "baked in: $gui"
+else
+    rm -f "$profile/airootfs/usr/local/bin/manifest-gui"
+    echo "WARNING: no manifest-gui (build with: cargo build --release --features gui -p manifest-os -p manifest);" >&2
+    echo "         the ISO will boot to the welcome shell." >&2
+fi
 
 # Bake in Bedrock Linux's installer, which converts each new install into
 # Bedrock (src/bedrock.rs). It is GPL-2.0 and never vendored here: the pinned
@@ -204,6 +217,7 @@ echo "mirrors for the build: $(grep -c '^Server' "$mirrorlist")"
 sed -e "s|^#\?CacheDir.*|CacheDir    = $here/cache/pkg/|" \
     -e "s|^Include = /etc/pacman.d/mirrorlist|Include = $mirrorlist|" \
     "$profile/pacman.conf" > "$here/cache/pacman.conf"
+
 mkarchiso -v -C "$here/cache/pacman.conf" -w "$work" -o "$out" "$profile"
 
 # Fail loudly if the ISO's embedded binary isn't the one we just baked — the

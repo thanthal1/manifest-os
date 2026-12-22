@@ -62,7 +62,8 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
   bootloader **into the manifest** and run `manifest install`
 - the Bedrock hijack (pinned release, checksum-checked at ISO build time), then
   the UEFI boot order
-- an ISO that boots to a welcome shell showing the `provision` command
+- an ISO whose first console starts the graphical installer, falling back to
+  a welcome shell showing the `provision` command
 
 **Done — the VM test loop** ([`scripts/vm-test.sh`](scripts/vm-test.sh)): one
 command builds the ISO, installs Manifest OS into a QEMU VM unattended, boots the
@@ -87,8 +88,14 @@ scripts/vm-test.sh --bios       # legacy BIOS
    [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).
 3. **Disk features, one per step**: alongside Windows, LUKS, LVM, RAID1, swap
    options. These rightly belong here.
-4. **Front-ends**: the TUI, then the GTK installer. Port from `main`
-   (`git show main:src/bin/manifest-gui/main.rs`).
+4. **Front-ends**: the GTK installer (`manifest-gui`) has started. The live ISO
+   opens it on the first console, and it shows the welcome page and the
+   bundled setups, as the engine describes them. Next come the questions, disk,
+   account, review and progress pages, which write a plan and run
+   `provision`, then the TUI. `main`'s pages are a reference
+   (`git show main:src/bin/manifest-gui/main.rs`), not a port: they ran the
+   install in-process. `scripts/vm-screenshot.sh` boots the ISO and
+   screenshots the installer, pressing keys in between.
 5. **System Snapshots, packaging, the marketplace.**
 
 How Manifest OS's own screens look, and why they stay plain, is in
@@ -105,6 +112,7 @@ commit by `Cargo.lock`.
 
 ```bash
 cargo build --release -p manifest-os -p manifest   # the installer and the engine
+cargo build --release --features gui -p manifest-os -p manifest   # plus the graphical installer
 cargo update -p manifest                           # move to the engine's latest main
 ```
 

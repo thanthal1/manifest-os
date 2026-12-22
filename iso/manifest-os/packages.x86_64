@@ -131,3 +131,15 @@ zsh
 
 # Manifest OS additions
 git
+
+# The graphical installer's session: GTK 4 + libadwaita inside the cage kiosk
+# compositor (seatd gives it a seat), software-rendered when there's no GPU.
+# Fonts and icons are the platform defaults docs/design.md asks for.
+cage
+seatd
+gtk4
+libadwaita
+mesa
+adwaita-fonts
+adwaita-icon-theme
+noto-fonts

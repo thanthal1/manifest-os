@@ -51,6 +51,7 @@ vendor-archiso/
 /iso/manifest-os/airootfs/usr/share/manifest-os/bedrock/
 /iso/manifest-os/airootfs/usr/local/bin/manifest
 /iso/manifest-os/airootfs/usr/local/bin/manifest-os
+/iso/manifest-os/airootfs/usr/local/bin/manifest-gui
 
 /iso/manifest-os/airootfs/usr/share/manifest-os/
 # Prebuilt paru baked into the live ISO's pacman cache so a fresh install skips

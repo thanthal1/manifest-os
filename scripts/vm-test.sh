@@ -49,7 +49,7 @@ fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
 # ---------------------------------------------------------------------------
 if ((build)); then
     step "Building manifest-os and manifest"
-    (cd "$repo" && cargo build --release -p manifest-os -p manifest)
+    (cd "$repo" && cargo build --release --features gui -p manifest-os -p manifest)
     step "Building the ISO"
     sudo "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
 fi

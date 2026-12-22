@@ -11,10 +11,21 @@ repository = "https://github.com/thanthal1/manifest-os"
 name = "manifest_os"
 path = "src/lib.rs"
 
-# The installer's command line. The rewrite starts with `provision` only.
+# The installer's command line: `provision`, which every front-end runs.
 [[bin]]
 name = "manifest-os"
 path = "src/main.rs"
+
+# The graphical installer (GTK 4 + libadwaita). Build with `--features gui`.
+# It's a front-end only: it writes an install plan and runs `manifest-os
+# provision` (docs/front-ends.md).
+[[bin]]
+name = "manifest-gui"
+path = "src/bin/manifest-gui/main.rs"
+required-features = ["gui"]
+
+[features]
+gui = ["dep:gtk4", "dep:libadwaita"]
 
 [dependencies]
 # The engine, from its own repository. Cargo.lock pins the exact commit; bump
@@ -25,6 +36,10 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+# The graphical installer only (feature `gui`). libadwaita v1_4 brings the rows
+# docs/design.md maps survey questions to (SwitchRow, SpinRow, …).
+gtk4 = { version = "0.11", optional = true, features = ["v4_12"] }
+libadwaita = { version = "0.9", optional = true, features = ["v1_4"] }
 
 [profile.release]
 strip = true
