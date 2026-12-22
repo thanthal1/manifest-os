@@ -70,7 +70,9 @@ command builds the ISO, installs Manifest OS into a QEMU VM unattended, boots th
 result and checks that it came up as Bedrock Linux, with the `arch` stratum, the
 account and the hostname. It passes on UEFI and BIOS: about 3 minutes for the install
 and under a minute for the first boot, plus about 7 for a first ISO build. It prints
-how long each install stage took, from the progress events' timestamps.
+how long each install stage took, from the progress events' timestamps. On UEFI
+it then boots the disk once more with blank firmware settings, as if it had been
+moved to another computer.
 
 The ISO carries the base system's packages (about 700 MiB, with their signatures),
 so pacstrap reads them from the ISO and downloads only what has changed on the

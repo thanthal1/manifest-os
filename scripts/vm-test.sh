@@ -6,7 +6,9 @@
 #      unattended, with scripts/vm-test/manifest.json
 #   3. boot the installed disk, where the first boot finishes Bedrock's
 #      conversion, and read the check the test manifest installed
-#   4. print PASS or FAIL
+#   4. on UEFI, boot it again with blank firmware settings, as in another
+#      computer: the fallback loader has to start it
+#   5. print PASS or FAIL
 #
 #   scripts/vm-test.sh [--bios] [--no-build] [--manifest FILE] [--keep]
 #
@@ -33,7 +35,7 @@ while (($#)); do
         --no-build) build=0 ;;
         --manifest) manifest="$(realpath "$2")"; shift ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -168,7 +170,7 @@ step "Booting the installed system; serial log: $out/boot.log"
 run_vm 1800 "$out/boot.log" || true
 
 # ---------------------------------------------------------------------------
-# 4. Verdict
+# 4. The first boot's checks
 # ---------------------------------------------------------------------------
 report="$(tr -d '\r' < "$out/boot.log" | sed -n '/^MANIFEST_VM_CHECK_BEGIN/,/^MANIFEST_VM_CHECK_END/p')"
 [[ -n $report ]] || fail "the installed system never reported (it didn't boot, or hung: see boot.log)"
@@ -186,4 +188,26 @@ grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard
 if ((${#problems[@]})); then
     fail "$(IFS=';'; echo "${problems[*]}")"
 fi
+# ---------------------------------------------------------------------------
+# 5. The same disk in another computer
+# ---------------------------------------------------------------------------
+if [[ $firmware == uefi ]]; then
+    step "Booting it with blank firmware settings; serial log: $out/fallback.log"
+    cp "$vars" "$out/blank-vars.fd"
+    : >"$out/fallback.log"
+    # -snapshot: nothing this boot writes is kept, so it can be cut off.
+    "${qemu[@]/"$out/vars.fd"/"$out/blank-vars.fd"}" -snapshot -serial "file:$out/fallback.log" &
+    vm=$! up=0
+    for _ in $(seq 90); do
+        grep -aq 'Bedrock Linux' "$out/fallback.log" && { up=1; break; }
+        kill -0 "$vm" 2>/dev/null || break
+        sleep 1
+    done
+    kill "$vm" 2>/dev/null || true
+    wait "$vm" 2>/dev/null || true
+    rm -f "$out/blank-vars.fd"
+    ((up)) || fail "it doesn't boot without its firmware entry: no working fallback loader (see fallback.log)"
+    echo "check fallback-boot=yes"
+fi
+
 printf '\nPASS (%s): installed, booted, and came up as Bedrock Linux.\n  logs: %s\n' "$firmware" "$out"
