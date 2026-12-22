@@ -98,7 +98,7 @@ Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
 | Shows | Every disk the system could be installed to, with its model, size and what's on it now: each partition's label and filesystem, and any operating system found ("Windows 11, 120 GB used"). The disk the live system booted from isn't listed. |
 | Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. |
 | The first version | Erase the whole disk. That's all `provision` does today. |
-| Later (Part 4) | Alongside an existing system, encryption (LUKS), LVM, RAID1, swap and filesystem choice. Each one is a plan field and a page option. |
+| Later (needed, step 8 below) | What `main` had: filesystem choice, a swap partition, root size and a separate `/home`, encryption (LUKS), LVM and RAID1, and installing alongside an existing system. Each one is a plan field, a page option and a VM test, through Bedrock's conversion too. |
 | Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
 
 The page says plainly what will be lost: "Everything on Samsung SSD 980 (1 TB)
@@ -538,11 +538,25 @@ Each step ends with the VM test passing and a commit.
    VM with `scripts/vm-test/all-question-types.json`, which has a question
    of every type, in sections, two asked only when others match. Until the
    disk page exists, Continue shows the plan so far.
-4. **The disk page** (1.4), erasing only.
+4. **The disk page** (1.4), erasing only. Done: `live::disks` lists the
+   disks with their partitions and the systems on them (mounted read-only
+   to look), leaves out the live medium, and says why a disk can't be used
+   (too small, read-only, in use). `manifest-os disks --json` prints it, and
+   `provision` refuses a disk that fails the same check. Tested in the VM
+   with NVMe, USB and virtio disks, one holding Windows and Ubuntu. Until the
+   account page exists, Continue shows the plan so far.
 5. **The account page** (1.5). Decide D6 and D7 first.
 6. **Review, installing and done** (1.6 to 1.8). Decide D8, D9 and D10 first.
    After this, the ISO installs from the GUI.
 7. **The GUI install test** (1.10). Decide D11 first.
-8. **Bedrock's settings** (2.1), the most visible gap: every first boot waits
+8. **Storage options** (1.4, later), all needed before a release, in this
+   order: filesystem choice; swap partition; root size and a separate
+   `/home`; LUKS; LVM and RAID1; installing alongside an existing system,
+   last since it shrinks someone's partition. Port the disk code from
+   `main`'s `installer.rs` (`mkfs_root`, `setup_luks`, `setup_lvm`,
+   `setup_raid1`, `carve_alongside`, `shrink_filesystem`), not its manifest
+   work (`install_nvidia_driver`, `install_printing`,
+   `configure_autologin`). Each gets a plan field and a VM test.
+9. **Bedrock's settings** (2.1), the most visible gap: every first boot waits
    on it.
-9. Part 4, in its order.
+10. Part 4, in its order.

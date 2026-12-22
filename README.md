@@ -98,7 +98,8 @@ scripts/vm-test.sh --bios       # legacy BIOS
    opens it on the first console. It has the welcome page, the network page
    (shown only when offline; it joins Wi-Fi through iwd), the bundled
    setups, as the engine describes them, and the setup's questions, in
-   sections, each asked only when earlier answers match. Next come the disk,
+   sections, each asked only when earlier answers match, and the disk
+   (the whole disk, erased; it names what will be lost). Next come the
    account, review and progress pages, which write a plan and run
    `provision`, then the TUI. `main`'s pages are a reference
    (`git show main:src/bin/manifest-gui/main.rs`), not a port: they ran the

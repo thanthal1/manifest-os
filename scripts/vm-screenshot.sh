@@ -20,6 +20,9 @@
 #                                  the guest agent) and print its output
 #
 # --no-net boots without a network card, to see the offline pages.
+# --disk SIZE[:BUS] adds a blank disk (BUS is nvme, usb or virtio, the
+# default); repeat it for more. Device names follow the order the disks are
+# found in, so the ISO isn't always /dev/vda.
 #
 #   scripts/vm-screenshot.sh ret                 # welcome, then Install
 #   scripts/vm-screenshot.sh --no-net 'exec:modprobe mac80211_hwsim' ret
@@ -33,11 +36,13 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 wait=90
 nic=(-nic user,model=virtio-net-pci)
 actions=()
+disks=()
 while (($#)); do
     case "$1" in
         --wait) wait="$2"; shift ;;
         --no-net) nic=(-nic none) ;;
-        -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --disk) disks+=("$2"); shift ;;
+        -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) actions+=("$1") ;;
     esac
     shift
@@ -51,11 +56,26 @@ bsdtar -xf "$iso" -C "$out" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/init
 label="$(dd if="$iso" bs=1 skip=32808 count=32 status=none | tr -d ' ')"
 cp /usr/share/edk2/x64/OVMF_VARS.4m.fd "$out/vars.fd"
 
+# Blank disks to install to (sparse files, so they cost nothing).
+disk_args=()
+for i in "${!disks[@]}"; do
+    size="${disks[$i]%%:*}" bus="${disks[$i]#*:}"
+    [[ $bus == "${disks[$i]}" ]] && bus=virtio
+    truncate -s "$size" "$out/disk$i.raw"
+    disk_args+=(-drive "file=$out/disk$i.raw,if=none,id=disk$i,format=raw")
+    case "$bus" in
+        nvme) disk_args+=(-device "nvme,drive=disk$i,serial=manifest$i") ;;
+        usb) disk_args+=(-device "usb-storage,drive=disk$i,removable=on") ;;
+        virtio) disk_args+=(-device "virtio-blk-pci,drive=disk$i") ;;
+        *) echo "unknown disk bus: $bus (nvme, usb or virtio)" >&2; exit 1 ;;
+    esac
+done
+
 qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none \
     -device virtio-vga -device qemu-xhci -device usb-tablet "${nic[@]}" \
     -drive "if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd" \
     -drive "if=pflash,format=raw,file=$out/vars.fd" \
-    -drive "file=$iso,if=virtio,format=raw,readonly=on" \
+    -drive "file=$iso,if=virtio,format=raw,readonly=on" "${disk_args[@]}" \
     -kernel "$out/arch/boot/x86_64/vmlinuz-linux" \
     -initrd "$out/arch/boot/x86_64/initramfs-linux.img" \
     -append "archisobasedir=arch archisolabel=$label console=ttyS0,115200 console=tty0" \

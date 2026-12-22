@@ -1,13 +1,14 @@
 //! The live system: what a front-end needs from the machine it runs on before
-//! anything is installed. So far, the network: whether the machine is online,
-//! and Wi-Fi.
+//! anything is installed: whether the machine is online, Wi-Fi, and the disks
+//! it could be installed to.
 //!
 //! This is the OS's own job (the live environment), not a manifest's: nothing
 //! here configures the installed system. A Wi-Fi network joined here is known
 //! to the live system only.
 //!
 //! Every function is also a `manifest-os` command that prints JSON
-//! (`manifest-os network --json`, `manifest-os wifi scan --json`), so any
+//! (`manifest-os network --json`, `manifest-os wifi scan --json`,
+//! `manifest-os disks --json`), so any
 //! front-end can use them. The contract is in docs/front-ends.md.
 //!
 //! Wi-Fi goes through iwd's D-Bus interface (with `busctl --json`), not by
@@ -336,6 +337,292 @@ fn networks_from(objects: &Value, ordered: &Value) -> Vec<WifiNetwork> {
     nets
 }
 
+// ---------------------------------------------------------------------------
+// Disks
+// ---------------------------------------------------------------------------
+
+/// The smallest disk an install goes on: the base system and a desktop setup
+/// with room to update.
+pub const MIN_DISK_BYTES: u64 = 20_000_000_000;
+
+/// Where archiso mounts the medium it started from.
+const LIVE_MEDIUM_MOUNT: &str = "/run/archiso/bootmnt";
+
+/// A whole disk, and what's on it now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Disk {
+    /// The device, for the plan's `disk`: `/dev/nvme0n1`.
+    pub path: String,
+    /// The maker's model name; empty if the disk doesn't report one.
+    pub model: String,
+    pub size_bytes: u64,
+    /// How it's attached: `nvme`, `sata`, `usb`, `virtio`… Empty if unknown.
+    pub transport: String,
+    pub removable: bool,
+    pub partitions: Vec<Partition>,
+    /// The operating systems found on it, by name: `Windows`, `Ubuntu 24.04
+    /// LTS`. Found only when running as root (it mounts partitions read-only
+    /// to look).
+    pub systems: Vec<String>,
+    /// Why it can't be installed to, as a person would read it; `None` if it
+    /// can.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Partition {
+    pub path: String,
+    pub size_bytes: u64,
+    /// The filesystem (`ext4`, `ntfs`, `vfat`, `swap`…); empty if none.
+    pub fstype: String,
+    /// A name for it: the filesystem's label, else the partition's, else what
+    /// its filesystem suggests (`EFI`, `Windows`, `Linux`, `Swap`).
+    pub label: String,
+    #[serde(skip)]
+    mountpoint: Option<String>,
+}
+
+impl Disk {
+    /// How a person knows the disk: `Samsung SSD 980 (500 GB)`.
+    pub fn title(&self) -> String {
+        let name = if self.model.is_empty() { self.path.trim_start_matches("/dev/").to_string() } else { self.model.clone() };
+        format!("{name} ({})", human_size(self.size_bytes))
+    }
+}
+
+/// A size as disk makers count it (powers of 1000): `500 GB`, `1 TB`,
+/// `7.5 GB`.
+pub fn human_size(bytes: u64) -> String {
+    let units = ["B", "kB", "MB", "GB", "TB", "PB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < units.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value < 10.0 && unit > 0 && value.fract() >= 0.05 {
+        format!("{value:.1} {}", units[unit])
+    } else {
+        format!("{value:.0} {}", units[unit])
+    }
+}
+
+/// The disks Manifest OS could be installed to, internal ones first. The disk
+/// the live system started from isn't listed; one that's too small or
+/// read-only is, with its `problem`.
+pub fn disks() -> Result<Vec<Disk>> {
+    Ok(all_disks()?.into_iter().filter(|d| !is_live_medium(d)).collect())
+}
+
+/// The disk at `path` (any name for it, `/dev/disk/by-id/…` included), if
+/// an install can erase it; otherwise why not. `provision` checks this
+/// before touching anything.
+pub fn check_install_disk(path: &str) -> Result<Disk> {
+    let real = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+    let all = all_disks()?;
+    let Some(disk) = all.into_iter().find(|d| d.path == real) else {
+        bail!("{path} isn't a disk on this machine. `manifest-os disks` lists them.");
+    };
+    if let Some(problem) = &disk.problem {
+        bail!("{} can't be installed to: {problem}", disk.title());
+    }
+    Ok(disk)
+}
+
+fn is_live_medium(disk: &Disk) -> bool {
+    disk.problem.as_deref() == Some(LIVE_MEDIUM_PROBLEM)
+}
+
+const LIVE_MEDIUM_PROBLEM: &str = "the live system is running from it.";
+
+fn all_disks() -> Result<Vec<Disk>> {
+    let out = Command::new("lsblk")
+        .args(["--json", "--list", "--paths", "--bytes", "--output", "PATH,PKNAME,TYPE,SIZE,MODEL,TRAN,RM,RO,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS"])
+        .output()
+        .context("running lsblk")?;
+    if !out.status.success() {
+        bail!("lsblk failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let tree: Value = serde_json::from_slice(&out.stdout).context("reading lsblk's output")?;
+    let mut disks = disks_from(&tree);
+    if is_root() {
+        for disk in &mut disks {
+            if !is_live_medium(disk) {
+                disk.systems = systems_on(&disk.partitions);
+            }
+        }
+    }
+    Ok(disks)
+}
+
+/// The disks in `lsblk --json --list --paths` output (one entry per device,
+/// each naming its parent in `pkname`), with their partitions and problems,
+/// but not the systems on them (that needs mounting).
+fn disks_from(tree: &Value) -> Vec<Disk> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(|s| s.trim().to_string()).unwrap_or_default();
+    let flag = |v: &Value, k: &str| match v.get(k) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s == "1",
+        Some(Value::Number(n)) => n.as_u64() == Some(1),
+        _ => false,
+    };
+    let size = |v: &Value| match v.get("size") {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(Value::String(s)) => s.parse().unwrap_or(0),
+        _ => 0,
+    };
+    let mounts = |v: &Value| -> Vec<String> {
+        v.get("mountpoints")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let devices: Vec<&Value> = tree.get("blockdevices").and_then(Value::as_array).into_iter().flatten().collect();
+    // Every device below `path`: partitions, and what's on them (LUKS, LVM).
+    let below = |path: &str| -> Vec<&Value> {
+        let mut out = Vec::new();
+        let mut parents = vec![path.to_string()];
+        while let Some(parent) = parents.pop() {
+            for d in &devices {
+                if text(d, "pkname") == parent && !out.iter().any(|o: &&Value| std::ptr::eq(*o, *d)) {
+                    parents.push(text(d, "path"));
+                    out.push(*d);
+                }
+            }
+        }
+        out
+    };
+
+    let mut disks = Vec::new();
+    for dev in &devices {
+        let path = text(dev, "path");
+        // zram is swap in memory, and a floppy drive is no place for a system.
+        if text(dev, "type") != "disk" || path.starts_with("/dev/zram") || path.starts_with("/dev/fd") || size(dev) == 0 {
+            continue;
+        }
+        let under = below(&path);
+        let all = || std::iter::once(*dev).chain(under.iter().copied());
+        let live = all().any(|n| text(n, "fstype") == "iso9660" || mounts(n).iter().any(|m| m == LIVE_MEDIUM_MOUNT));
+        // Mounted somewhere other than /mnt, which an install clears itself.
+        let used: Vec<String> = all().flat_map(&mounts).filter(|m| m != "/mnt" && !m.starts_with("/mnt/")).collect();
+        let in_use = if used.iter().any(|m| m == "/") { Some("/".to_string()) } else { used.into_iter().next() };
+        let partitions: Vec<Partition> = under
+            .iter()
+            .filter(|p| text(p, "type") == "part" && text(p, "pkname") == path)
+            .map(|p| {
+                let fstype = text(p, "fstype");
+                let label = [text(p, "label"), text(p, "partlabel")]
+                    .into_iter()
+                    .find(|l| !l.is_empty())
+                    .unwrap_or_else(|| kind_of(&fstype).to_string());
+                Partition { path: text(p, "path"), size_bytes: size(p), fstype, label, mountpoint: mounts(p).into_iter().next() }
+            })
+            .collect();
+        let problem = if live {
+            Some(LIVE_MEDIUM_PROBLEM.to_string())
+        } else if in_use.as_deref() == Some("/") {
+            Some("the running system is on it.".to_string())
+        } else if let Some(mount) = in_use {
+            Some(format!("it's in use: mounted at {mount}."))
+        } else if flag(dev, "ro") {
+            Some("it's read-only.".to_string())
+        } else if size(dev) < MIN_DISK_BYTES {
+            Some(format!("it's too small. Manifest OS needs at least {}.", human_size(MIN_DISK_BYTES)))
+        } else {
+            None
+        };
+        disks.push(Disk {
+            path,
+            model: text(dev, "model"),
+            size_bytes: size(dev),
+            transport: text(dev, "tran"),
+            removable: flag(dev, "rm"),
+            partitions,
+            systems: Vec::new(),
+            problem,
+        });
+    }
+    disks.sort_by_key(|d| (d.removable || d.transport == "usb", d.path.clone()));
+    disks
+}
+
+/// What a filesystem suggests a partition is.
+fn kind_of(fstype: &str) -> &'static str {
+    match fstype {
+        "vfat" => "EFI",
+        "ntfs" => "Windows",
+        "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" => "Linux",
+        "swap" => "Swap",
+        "crypto_LUKS" => "Encrypted",
+        "LVM2_member" => "LVM",
+        "linux_raid_member" => "RAID",
+        "" => "Unformatted",
+        _ => "Other",
+    }
+}
+
+fn is_root() -> bool {
+    Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+}
+
+/// The operating systems on these partitions, by name. Each partition that
+/// could hold one is mounted read-only to look, unless it's already mounted.
+fn systems_on(partitions: &[Partition]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (n, p) in partitions.iter().enumerate() {
+        if !matches!(p.fstype.as_str(), "ntfs" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs") {
+            continue;
+        }
+        let name = match &p.mountpoint {
+            Some(dir) => system_in(Path::new(dir)),
+            None => {
+                let dir = format!("/run/manifest-os/probe-{}-{n}", std::process::id());
+                let _ = std::fs::create_dir_all(&dir);
+                let mounted = Command::new("mount").args(["-o", "ro", &p.path, &dir]).output().is_ok_and(|o| o.status.success());
+                let name = if mounted { system_in(Path::new(&dir)) } else { None };
+                if mounted {
+                    let _ = Command::new("umount").arg(&dir).output();
+                }
+                let _ = std::fs::remove_dir(&dir);
+                name
+            }
+        };
+        if let Some(name) = name {
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+    }
+    found
+}
+
+/// The system installed in `root`, if any: Windows, or a Linux by its
+/// os-release name (btrfs installs keep it in a subvolume, often `@`).
+fn system_in(root: &Path) -> Option<String> {
+    if root.join("Windows/System32").is_dir() {
+        return Some("Windows".to_string());
+    }
+    for os_release in ["etc/os-release", "@/etc/os-release", "@rootfs/etc/os-release", "usr/lib/os-release"] {
+        if let Ok(text) = std::fs::read_to_string(root.join(os_release)) {
+            if let Some(name) = os_release_name(&text) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// The name an os-release file gives: `PRETTY_NAME`, else `NAME`.
+fn os_release_name(text: &str) -> Option<String> {
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string())
+            .filter(|v| !v.is_empty())
+    };
+    field("PRETTY_NAME").or_else(|| field("NAME"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +681,61 @@ mod tests {
     #[test]
     fn signal_becomes_bars() {
         assert_eq!([bars(-40), bars(-60), bars(-70), bars(-80), bars(-95)], [4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn disks_come_with_what_is_on_them_and_the_live_medium_is_marked() {
+        let tree = serde_json::json!({"blockdevices": [
+            {"path": "/dev/vda", "pkname": null, "type": "disk", "size": 1500000000u64, "model": null, "tran": "virtio", "rm": false, "ro": true,
+             "fstype": "iso9660", "label": "ARCH_202612", "partlabel": null, "mountpoints": [null]},
+            {"path": "/dev/vda2", "pkname": "/dev/vda", "type": "part", "size": 100000000, "fstype": "vfat", "label": "ARCHISO_EFI",
+             "partlabel": null, "mountpoints": ["/run/archiso/bootmnt"]},
+            {"path": "/dev/sdb", "pkname": null, "type": "disk", "size": 64000000000u64, "model": "Ultra USB 3.0", "tran": "usb", "rm": true, "ro": false,
+             "fstype": null, "label": null, "partlabel": null, "mountpoints": [null]},
+            {"path": "/dev/nvme0n1", "pkname": null, "type": "disk", "size": 500107862016u64, "model": "Samsung SSD 980 500GB  ", "tran": "nvme",
+             "rm": false, "ro": false, "fstype": null, "label": null, "partlabel": null, "mountpoints": []},
+            {"path": "/dev/nvme0n1p1", "pkname": "/dev/nvme0n1", "type": "part", "size": 104857600, "fstype": "vfat", "label": null, "partlabel": "EFI system partition", "mountpoints": [null]},
+            {"path": "/dev/nvme0n1p2", "pkname": "/dev/nvme0n1", "type": "part", "size": 400000000000u64, "fstype": "ntfs", "label": null, "partlabel": null, "mountpoints": [null]},
+            {"path": "/dev/nvme0n1p3", "pkname": "/dev/nvme0n1", "type": "part", "size": 1000000000, "fstype": "crypto_LUKS", "label": null, "partlabel": null, "mountpoints": [null]},
+            {"path": "/dev/mapper/old", "pkname": "/dev/nvme0n1p3", "type": "crypt", "size": 990000000, "fstype": "ext4", "mountpoints": ["/mnt"]},
+            {"path": "/dev/sda", "pkname": null, "type": "disk", "size": 250000000000u64, "model": "WD Blue", "tran": "sata", "rm": false, "ro": false, "mountpoints": []},
+            {"path": "/dev/sda1", "pkname": "/dev/sda", "type": "part", "size": 250000000000u64, "fstype": "ext4", "mountpoints": ["/home"]},
+            {"path": "/dev/zram0", "pkname": null, "type": "disk", "size": 8000000000u64, "mountpoints": ["[SWAP]"]},
+            {"path": "/dev/sdc", "pkname": null, "type": "disk", "size": 8000000000u64, "model": "SD Card", "tran": "usb", "rm": true, "ro": false, "mountpoints": [null]},
+            {"path": "/dev/fd0", "pkname": null, "type": "disk", "size": 4096, "rm": true, "mountpoints": []},
+            {"path": "/dev/loop0", "pkname": null, "type": "loop", "size": 800000000, "mountpoints": ["/run/archiso/airootfs"]}
+        ]});
+        let disks = disks_from(&tree);
+        let paths: Vec<&str> = disks.iter().map(|d| d.path.as_str()).collect();
+        // Internal first; zram, floppies and loop devices aren't disks to
+        // install to.
+        assert_eq!(paths, ["/dev/nvme0n1", "/dev/sda", "/dev/vda", "/dev/sdb", "/dev/sdc"]);
+        let nvme = &disks[0];
+        assert_eq!(nvme.title(), "Samsung SSD 980 500GB (500 GB)");
+        assert_eq!(nvme.problem, None);
+        let labels: Vec<&str> = nvme.partitions.iter().map(|p| p.label.as_str()).collect();
+        // A LUKS container's own contents aren't partitions of the disk, and
+        // something left mounted at /mnt doesn't make it in use.
+        assert_eq!(labels, ["EFI system partition", "Windows", "Encrypted"]);
+        assert_eq!(disks[1].problem.as_deref(), Some("it's in use: mounted at /home."));
+        assert!(is_live_medium(&disks[2]));
+        assert_eq!(disks[3].problem, None);
+        assert_eq!(disks[4].problem.as_deref(), Some("it's too small. Manifest OS needs at least 20 GB."));
+    }
+
+    #[test]
+    fn sizes_read_like_a_disk_box() {
+        assert_eq!(human_size(500107862016), "500 GB");
+        assert_eq!(human_size(1000204886016), "1 TB");
+        assert_eq!(human_size(7_500_000_000), "7.5 GB");
+        assert_eq!(human_size(20_000_000_000), "20 GB");
+        assert_eq!(human_size(512), "512 B");
+    }
+
+    #[test]
+    fn os_release_names_the_system() {
+        assert_eq!(os_release_name("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04 LTS\"\n").as_deref(), Some("Ubuntu 24.04 LTS"));
+        assert_eq!(os_release_name("NAME=Arch\n").as_deref(), Some("Arch"));
+        assert_eq!(os_release_name("ID=x\n"), None);
     }
 }

@@ -71,6 +71,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The disks this machine could be installed to, and what's on them.
+    /// The disk the live system runs from isn't listed.
+    Disks {
+        /// Print JSON, for front-ends (docs/front-ends.md).
+        #[arg(long)]
+        json: bool,
+    },
     /// Wi-Fi on the live system, through iwd.
     Wifi {
         #[command(subcommand)]
@@ -124,6 +131,29 @@ fn run() -> Result<()> {
                     Some(w) if w.hard_blocked => println!("wifi: {} (turned off by a switch or key)", w.name),
                     Some(w) => println!("wifi: {}", w.name),
                     None => println!("wifi: none"),
+                }
+            }
+            Ok(())
+        }
+        Command::Disks { json } => {
+            let disks = live::disks()?;
+            if json {
+                println!("{}", serde_json::to_string(&disks)?);
+            } else if disks.is_empty() {
+                println!("no disks to install to");
+            } else {
+                for d in &disks {
+                    println!("{}  {}", d.path, d.title());
+                    if !d.systems.is_empty() {
+                        println!("    has {}", d.systems.join(", "));
+                    }
+                    for p in &d.partitions {
+                        let fs = if p.fstype.is_empty() { String::new() } else { format!(", {}", p.fstype) };
+                        println!("    {}  {} ({}{fs})", p.path, p.label, live::human_size(p.size_bytes));
+                    }
+                    if let Some(problem) = &d.problem {
+                        println!("    can't be installed to: {problem}");
+                    }
                 }
             }
             Ok(())

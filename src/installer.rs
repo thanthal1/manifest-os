@@ -39,6 +39,11 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     if plan.disk.trim().is_empty() {
         bail!("no target disk given");
     }
+    // Refuse the live medium, a partition, a read-only or too-small disk
+    // before anything is touched, whichever front-end wrote the plan.
+    if !ctx.dry_run {
+        crate::live::check_install_disk(&plan.disk)?;
+    }
     let uefi = is_uefi();
     events::emit(&events::Event::Started {
         disk: &plan.disk,

@@ -33,10 +33,10 @@ Each problem names the question's `id` and a `message` a person can read
 answers in the plan, and recompute what's asked whenever an answer changes. Draw the questions with the widgets in
 [design.md](design.md#layout-of-the-installer).
 
-## The live system: the network
+## The live system: the network and the disks
 
 Before an install, a front-end checks that the machine is online and, if it
-isn't, offers Wi-Fi. This is the live system only: nothing here configures the
+isn't, offers Wi-Fi; then it lists the disks to install to. This is the live system only: nothing here configures the
 installed system. Live-system code lives in `manifest_os::live`, and each
 function is also a command that prints JSON:
 
@@ -44,6 +44,7 @@ function is also a command that prints JSON:
 |---|---|---|
 | Online, and the Wi-Fi device if any | `network_status()` | `manifest-os network --json` → `{"online":false,"wifi":{"name":"wlan0","hard_blocked":false}}` (`wifi` is `null` without a device) |
 | The networks in range, strongest first | `wifi_scan(dev)` | `manifest-os wifi scan --json` → `[{"ssid":"Home","security":"psk","signal_dbm":-48,"bars":4,"connected":false,"known":false}]` |
+| The disks to install to, and what's on them | `disks()` | `manifest-os disks --json` → `[{"path":"/dev/nvme0n1","model":"Samsung SSD 980","size_bytes":500107862016,"transport":"nvme","removable":false,"partitions":[{"path":"/dev/nvme0n1p2","size_bytes":400000000000,"fstype":"ntfs","label":"Windows"}],"systems":["Windows"],"problem":null}]` |
 | Join a network | `wifi_connect(dev, ssid, passphrase)` → whether it's online after | `printf '%s\n' "$pw" \| manifest-os wifi connect Home --passphrase-stdin --json` → `{"connected":true,"online":true}` |
 
 - `security` is iwd's type: `open`, `psk` (a password), `8021x` (enterprise,
@@ -55,6 +56,14 @@ function is also a command that prints JSON:
   on the live system. A wrong one isn't kept.
 - Joined but not online (`"online":false`) is possible: no DHCP yet, or a
   captive portal.
+- The disk the live system runs from isn't in `disks`. A disk that can't be
+  installed to is, with `problem` saying why in a sentence ("it's too small.
+  Manifest OS needs at least 20 GB.", "the running system is on it."): show
+  it, dimmed. `systems` names the operating systems found, by mounting
+  partitions read-only to look, so it's empty unless run as root.
+  `Disk::title()` and `human_size` give the names to show: "Samsung SSD 980
+  (500 GB)". `provision` checks the plan's `disk` the same way
+  (`check_install_disk`) before touching anything.
 - The commands refuse to run where NetworkManager manages Wi-Fi, since iwd and
   NetworkManager would fight over the card. They're for the live ISO.
 

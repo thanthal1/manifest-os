@@ -535,9 +535,9 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
             row.set_activatable(true);
             let (nav, path, title, survey) = (nav.clone(), setup.path.clone(), setup.title(), s.survey.clone());
             row.connect_activated(move |_| {
-                let choices = Choices { manifest: path.clone(), answers: serde_json::Map::new() };
+                let choices = Choices { manifest: path.clone(), answers: serde_json::Map::new(), disk: None };
                 if survey.is_empty() {
-                    nav.push(&next_page(choices, &[]));
+                    nav.push(&disk_page(&nav, choices, Vec::new()));
                 } else {
                     nav.push(&questions_page(&nav, &title, survey.clone(), choices));
                 }
@@ -566,6 +566,8 @@ use std::cell::Cell;
 struct Choices {
     manifest: PathBuf,
     answers: Map<String, Value>,
+    /// The disk to erase, once chosen.
+    disk: Option<live::Disk>,
 }
 
 /// The setup's survey, drawn and checked by the engine's rules: questions
@@ -605,7 +607,7 @@ fn questions_page(nav: &adw::NavigationView, setup: &str, questions: Vec<Questio
         }
         let mut choices = choices.clone();
         choices.answers = answers;
-        nav.push(&next_page(choices, &form.questions));
+        nav.push(&disk_page(&nav, choices, form.questions.clone()));
     });
     parts.page
 }
@@ -917,11 +919,189 @@ fn value_text(v: &Value) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Next: the disk (not built yet)
+// The disk
 // ---------------------------------------------------------------------------
 
-/// Stands in for the disk page until it's built: shows what's been chosen,
-/// with secrets hidden.
+/// Choose the disk to install to: the whole disk, erased. The page only names
+/// it; nothing is erased until the install starts, after the review page.
+fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Question>) -> adw::NavigationPage {
+    let body = column();
+    body.append(&heading(
+        "Choose a disk",
+        "Manifest OS takes the whole disk, and everything on it is erased. Nothing is erased until you start the install, after reviewing it.",
+    ));
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    list.add_css_class("boxed-list");
+    body.append(&list);
+    let warning = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
+    warning.add_css_class("warning");
+    body.append(&warning);
+
+    let parts = page_parts("Choose a disk", "disk", &body);
+    let next = continue_bar(&parts, "Continue");
+    next.set_sensitive(false);
+    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+    refresh.set_tooltip_text(Some("Look for disks again"));
+    parts.header.pack_end(&refresh);
+
+    let picker = Rc::new(DiskPicker {
+        list,
+        warning,
+        next: next.clone(),
+        refresh: refresh.clone(),
+        chosen: std::cell::RefCell::new(None),
+    });
+    load_disks(picker.clone());
+    let p = picker.clone();
+    refresh.connect_clicked(move |_| load_disks(p.clone()));
+
+    let nav = nav.clone();
+    next.connect_clicked(move |_| {
+        let mut choices = choices.clone();
+        choices.disk = picker.chosen.borrow().clone();
+        if choices.disk.is_some() {
+            nav.push(&next_page(choices, &questions));
+        }
+    });
+    parts.page
+}
+
+struct DiskPicker {
+    list: gtk::ListBox,
+    /// What will be lost, once a disk is chosen.
+    warning: gtk::Label,
+    next: gtk::Button,
+    refresh: gtk::Button,
+    chosen: std::cell::RefCell<Option<live::Disk>>,
+}
+
+impl DiskPicker {
+    fn choose(&self, disk: Option<live::Disk>) {
+        match &disk {
+            Some(d) => {
+                self.warning.set_text(&erase_warning(d));
+                self.warning.set_visible(true);
+            }
+            None => self.warning.set_visible(false),
+        }
+        self.next.set_sensitive(disk.is_some());
+        *self.chosen.borrow_mut() = disk;
+    }
+}
+
+/// The plain statement of what's lost: "Everything on Samsung SSD 980
+/// (500 GB) will be erased, including Windows."
+fn erase_warning(disk: &live::Disk) -> String {
+    let title = disk.title();
+    match disk.systems.as_slice() {
+        [] if disk.partitions.is_empty() => format!("{title} will be erased."),
+        [] => format!("Everything on {title} will be erased."),
+        [one] => format!("Everything on {title} will be erased, including {one}."),
+        [rest @ .., last] => format!("Everything on {title} will be erased, including {} and {last}.", rest.join(", ")),
+    }
+}
+
+/// What's on a disk now, in a line: "Windows · 4 partitions", "Empty".
+fn disk_contents(disk: &live::Disk) -> String {
+    let parts = match disk.partitions.len() {
+        0 => return "Empty".to_string(),
+        1 => "1 partition".to_string(),
+        n => format!("{n} partitions"),
+    };
+    if disk.systems.is_empty() {
+        let labels: Vec<&str> = disk.partitions.iter().map(|p| p.label.as_str()).collect();
+        format!("{parts}: {}", labels.join(", "))
+    } else {
+        format!("{} · {parts}", disk.systems.join(", "))
+    }
+}
+
+fn load_disks(picker: Rc<DiskPicker>) {
+    picker.choose(None);
+    picker.refresh.set_sensitive(false);
+    while let Some(row) = picker.list.row_at_index(0) {
+        picker.list.remove(&row);
+    }
+    let looking = adw::ActionRow::builder().title("Looking for disks…").build();
+    looking.add_suffix(&gtk::Spinner::builder().spinning(true).build());
+    picker.list.append(&looking);
+    background(live::disks, move |found| {
+        picker.list.remove(&looking);
+        picker.refresh.set_sensitive(true);
+        let disks = match found {
+            Ok(d) => d,
+            Err(e) => {
+                let row = adw::ActionRow::builder()
+                    .title("Couldn't list the disks")
+                    .subtitle(glib::markup_escape_text(&format!("{e:#}")))
+                    .build();
+                picker.list.append(&row);
+                return;
+            }
+        };
+        if disks.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title("No disks found")
+                .subtitle(format!("Connect a disk of at least {}, then look again.", live::human_size(live::MIN_DISK_BYTES)))
+                .build();
+            picker.list.append(&row);
+            return;
+        }
+        let usable = disks.iter().filter(|d| d.problem.is_none()).count();
+        let mut group: Option<gtk::CheckButton> = None;
+        for disk in disks {
+            let row = disk_row(&picker, &disk, &mut group);
+            picker.list.append(&row);
+            // One disk to choose from: it's chosen.
+            if usable == 1 && disk.problem.is_none() {
+                if let Some(check) = &group {
+                    check.set_active(true);
+                }
+            }
+        }
+    });
+}
+
+fn disk_row(picker: &Rc<DiskPicker>, disk: &live::Disk, group: &mut Option<gtk::CheckButton>) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title(glib::markup_escape_text(&disk.title())).build();
+    let external = disk.removable || disk.transport == "usb";
+    row.add_prefix(&gtk::Image::from_icon_name(if external { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" }));
+    if let Some(problem) = &disk.problem {
+        row.set_subtitle(&glib::markup_escape_text(&format!("Can't be used: {problem}")));
+        row.set_sensitive(false);
+        return row;
+    }
+    row.set_subtitle(&glib::markup_escape_text(&disk_contents(disk)));
+    if external {
+        let tag = gtk::Label::new(Some("External"));
+        tag.add_css_class("dim-label");
+        row.add_suffix(&tag);
+    }
+    let check = gtk::CheckButton::new();
+    check.set_valign(gtk::Align::Center);
+    match group {
+        Some(first) => check.set_group(Some(first)),
+        None => *group = Some(check.clone()),
+    }
+    row.add_suffix(&check);
+    row.set_activatable_widget(Some(&check));
+    let (picker, disk) = (picker.clone(), disk.clone());
+    check.connect_toggled(move |c| {
+        if c.is_active() {
+            picker.choose(Some(disk.clone()));
+        }
+    });
+    // The newest check is the one the caller selects for a lone disk.
+    *group = Some(check);
+    row
+}
+
+// ---------------------------------------------------------------------------
+// Next: the account (not built yet)
+// ---------------------------------------------------------------------------
+
+/// Stands in for the account page until it's built: shows what's been
+/// chosen, with secrets hidden.
 fn next_page(choices: Choices, questions: &[Question]) -> adw::NavigationPage {
     let shown: Map<String, Value> = choices
         .answers
@@ -931,7 +1111,11 @@ fn next_page(choices: Choices, questions: &[Question]) -> adw::NavigationPage {
             (id.clone(), if secret { Value::String("••••••".into()) } else { v.clone() })
         })
         .collect();
-    let plan = serde_json::json!({ "manifest": choices.manifest, "answers": shown });
+    let plan = serde_json::json!({
+        "disk": choices.disk.as_ref().map(|d| d.path.clone()),
+        "manifest": choices.manifest,
+        "answers": shown,
+    });
     let text = gtk::Label::builder()
         .label(serde_json::to_string_pretty(&plan).unwrap_or_default())
         .xalign(0.0)
@@ -939,10 +1123,10 @@ fn next_page(choices: Choices, questions: &[Question]) -> adw::NavigationPage {
         .build();
     text.add_css_class("monospace");
     let status = adw::StatusPage::builder()
-        .icon_name("drive-harddisk-symbolic")
-        .title("Choosing a disk comes next")
+        .icon_name("avatar-default-symbolic")
+        .title("Your account comes next")
         .description("That page isn't built yet. So far the plan holds:")
         .child(&text)
         .build();
-    page("Disk", "disk", &status)
+    page("Account", "account", &status)
 }
