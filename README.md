@@ -104,6 +104,8 @@ scripts/vm-test.sh --bios       # legacy BIOS
    screenshots the installer, pressing keys in between.
 5. **System Snapshots, packaging, the marketplace.**
 
+The next stretch of work, page by page, with the architecture decisions still
+open and the options for each, is in [docs/installer-plan.md](docs/installer-plan.md).
 How Manifest OS's own screens look, and why they stay plain, is in
 [docs/design.md](docs/design.md). How a front-end runs an install (a JSON plan
 in, progress events out) is in [docs/front-ends.md](docs/front-ends.md).

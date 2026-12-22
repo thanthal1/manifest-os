@@ -1,0 +1,505 @@
+# The installer: the plan from here
+
+This is the next stretch of work on the `bedrock` branch, written out in
+detail. Where the architecture isn't decided yet, the possible directions are
+listed with what each one costs. Nothing in those lists is chosen yet.
+
+Three documents sit beside this one:
+
+- [design.md](design.md): how Manifest OS's own screens look (stock
+  libadwaita, the `{ }` logo, plain writing).
+- [front-ends.md](front-ends.md): the contract every front-end uses. A plan
+  goes in, progress events come out, and manifests are shown through the
+  engine's `describe` functions.
+- [HANDOFF.md](../HANDOFF.md): the engine gaps and the known drift from `main`.
+
+## Where things stand
+
+| Piece | State |
+|---|---|
+| `manifest-os provision --plan --events` | Done. It installs from a plan and reports six fixed stages, with steps and timestamps. |
+| Engine `describe::summary`, `survey::questions`, `survey::check_answers`, `manifest describe` | Done. |
+| `manifest-gui` | Started. It has the welcome page and the setup list, and opens on the live ISO's first console in `cage`. |
+| VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS. An install takes about 90 seconds and downloads under 9 MiB. |
+| VM screenshots (`scripts/vm-screenshot.sh`) | Works. It boots the ISO, presses keys through QEMU's monitor and saves screenshots. |
+
+The rules still hold, and every section below follows from them:
+
+- **The GUI is a front-end only.** It writes a plan and runs `provision`. It
+  never reads a manifest or runs an install step itself.
+- **The installed system is the manifest's job; the live system is the OS's.**
+  Disks, Wi-Fi, mirrors and the clock are the OS's. Users, login, locale and
+  packages belong to a manifest. When the installer needs a choice the
+  manifest can't express, the engine gets the field first.
+- **Manifest OS's screens stay plain.** Every setup has its own look, and the
+  installer has none of its own.
+
+---
+
+## Part 1: The graphical installer, page by page
+
+The pages, in order:
+
+welcome → network → choose a setup → questions → disk → account → review →
+installing → done (or failed)
+
+Every page has a Back button except installing and done. Nothing on the disk
+changes before the review page's button is pressed.
+
+### 1.1 Network
+
+| | |
+|---|---|
+| Shows | Whether the machine is online. If it isn't, the Wi-Fi networks in range, each with its signal strength and whether it's secured. If there's no Wi-Fi device, a sentence asking for an Ethernet cable. |
+| Skipped when | The machine is already online (wired, or Wi-Fi from the welcome shell). |
+| Writes into the plan | Nothing. The network belongs to the live system, so the installed system's network isn't configured here (see 1.9 and the `network` drift row). |
+| Comes from | Live-system code (the OS's job). On `main` it was `probe.rs`: `is_online`, `wifi_device`, `prepare_wifi` (rfkill, bringing the device up), `scan_wifi`, `connect_wifi`. |
+| Done when | It's online, or the person chooses to go on offline. Going on offline only makes sense once installs can run offline (Part 3). |
+
+Why it's needed even with the base system on the ISO: pacstrap still syncs the
+package databases, and every setup downloads its own packages.
+
+### 1.2 Choose a setup (exists)
+
+The page lists the bundled manifests as the engine describes them: name,
+description, desktop. Still to come:
+
+- **The row's detail.** Opening a row shows the rest of the summary: kernel,
+  package count, strata, Android, Windows apps, Flatpak, and the survey's
+  length. A short sentence comes from the setup's own description, never from
+  installer text.
+- **Manifests from elsewhere.** A file on a USB stick, or a URL. `main` scanned
+  removable media for `*.json` (`scan_removable_manifests`). See decision D5.
+- **A setup that can't be installed.** It's shown dimmed with the engine's
+  error, as now, never hidden.
+
+### 1.3 Questions (the setup's survey)
+
+| | |
+|---|---|
+| Shows | Each question from `survey::questions`, as the row [design.md](design.md) maps its type to. The label is the row title; the description is its subtitle. |
+| Writes into the plan | `answers`: a JSON object from question id to answer, with types kept (`true`, not `"true"`). |
+| Checking | `survey::check_answers` runs before the person can go on. A problem shows under its row, and the page scrolls to the first one. |
+| Skipped when | The setup has no survey. |
+| Defaults | Each question's `default` is filled in. A required question with no default starts empty. |
+
+Type to row (from design.md): text and path become `AdwEntryRow` (path adds a
+file chooser), secret becomes `AdwPasswordEntryRow`, boolean becomes
+`AdwSwitchRow`, select becomes `AdwComboRow`, multiselect becomes one
+`AdwSwitchRow` per option, number becomes `AdwSpinRow`, and color becomes a
+row with a `GtkColorDialogButton`.
+
+Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
+
+### 1.4 Disk
+
+| | |
+|---|---|
+| Shows | Every disk the system could be installed to, with its model, size and what's on it now: each partition's label and filesystem, and any operating system found ("Windows 11, 120 GB used"). The disk the live system booted from isn't listed. |
+| Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. |
+| The first version | Erase the whole disk. That's all `provision` does today. |
+| Later (Part 4) | Alongside an existing system, encryption (LUKS), LVM, RAID1, swap and filesystem choice. Each one is a plan field and a page option. |
+| Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
+
+The page says plainly what will be lost: "Everything on Samsung SSD 980 (1 TB)
+will be erased, including Windows 11." The disk is only named here; it's
+erased after the review page.
+
+Decision: D2 (where live-system code lives).
+
+### 1.5 Account
+
+| | |
+|---|---|
+| Shows | Full name, username (filled in from the full name, and editable), password with a confirmation, and the computer's name. |
+| Writes into the plan | `account.username`, `account.password` and `hostname`. |
+| Checking | The username must survive the installer's own clean-up (`sanitize_username`) unchanged, or the page shows what it will become. The two passwords must match, and an empty password isn't allowed. The hostname must be a valid name. |
+| Missing today | The full name (no plan field yet), autologin (a drift row: it needs a `login` field in the engine), and the root account (see D7). |
+
+This page overlaps the setup's survey: a setup's survey may already ask for a
+username. Decision D6 is how the two fit together, and it's tied to the
+engine's primary-user gap (Part 2).
+
+### 1.6 Review
+
+| | |
+|---|---|
+| Shows | The setup by name, the disk that will be erased (with what's on it), the account and the computer's name, and the answers. Also a way to see the manifest itself, the actual JSON that will be installed. |
+| The button | "Erase Samsung SSD 980 and install", with `destructive-action` styling. After it there's no Back. |
+| Writes | The plan file: `/run/manifest-os/plan.json`, mode 0600 and owned by root. It holds the password, so it's deleted when the install ends. |
+
+Decision D8: which manifest the review shows.
+
+### 1.7 Installing
+
+| | |
+|---|---|
+| Shows | The six stages as a list, the current one marked, and the current step's title under it. Elapsed time comes from the events' `at`. The log is behind an expander, as plain monospace text. |
+| Comes from | Events only, never by parsing the log. Progress is counted in stages, as front-ends.md says. |
+| Ends | With the one `finished` or `failed` event. If the process exits without either, that counts as a failure, as front-ends.md says. |
+
+Decisions: D1 (how the GUI runs `provision`), D9 (cancelling).
+
+### 1.8 Done, or failed
+
+- **Done:** one sentence and a Restart button. `provision` runs with
+  `--no-reboot`, and the GUI reboots when the button is pressed, so the
+  person reads the page first.
+- **Failed:** the error from the `failed` event and the end of the log, a
+  button to save the log, and a button to go back to the review page and try
+  again. The disk may be half-written; the page says so.
+
+Decision D10: where logs are saved.
+
+### 1.9 Settings the installed system needs that no page has yet
+
+Timezone, locale, keyboard layout and the installed system's network
+(static IP, proxy) were plan fields on `main`. They describe the installed
+system, so they belong to a manifest. Decision D6 covers how they're asked.
+
+### 1.10 Testing the GUI
+
+- **For each page:** `vm-screenshot.sh` boots the ISO, presses keys and takes
+  a screenshot after each step.
+- **For the whole path:** a GUI install test clicks through every page in the
+  VM, installs, reboots, and runs the same checks as `vm-test.sh`.
+
+Decision D11: how the tests drive the GUI.
+
+---
+
+## Decisions for the graphical installer
+
+### D1. How the GUI runs `provision`
+
+1. **A child process with events on a pipe.** The GUI spawns
+   `manifest-os provision --plan … --events /dev/fd/3 --no-reboot`, reads the
+   pipe on the GTK main loop, and reads stdout and stderr for the log view.
+   Nothing is shared but the contract. A crash in the install can't take the
+   GUI with it.
+2. **A child process with events in a file.** The same, but the events go to
+   `/run/manifest-os/events.jsonl` and the GUI polls it. Simpler to debug,
+   since the file is still there afterwards. Polling adds a little latency.
+3. **In-process.** The GUI links `manifest_os::installer` and runs it on a
+   thread, as `main` did. No process boundary, but a panic or a blocking
+   call reaches the UI, and the GUI stops being "just a front-end" that any
+   other front-end could replace.
+
+Related: the GUI runs as root on the live ISO. Running it anywhere else (an
+installed system adding a disk, say) would need polkit or `pkexec` around
+`provision`. That's out of scope for now.
+
+### D2. Where live-system code lives (disks, Wi-Fi, the online check)
+
+1. **In the GUI binary.** Quickest. The TUI would need its own copy.
+2. **A `live` module in the `manifest_os` library.** The GUI and the TUI share
+   it. Only Rust front-ends can use it.
+3. **`manifest-os` subcommands with JSON output**, for example
+   `manifest-os disks --json` and `manifest-os wifi scan --json`. Any
+   front-end in any language can use them, the same way `provision` and
+   `manifest describe` work. Each call is a process, which is fine at these
+   rates.
+4. **Both 2 and 3.** The module does the work and the subcommands print it.
+
+### D3. How a survey is laid out
+
+1. **A flat list, in the manifest's order.** That's what the engine has
+   today. Fine for short surveys; long ones become one long page.
+2. **Sections from the engine.** A new optional question field (`section`, or
+   a `survey` made of groups) puts questions under headings. This is an engine
+   change, and the TUI and `manifest install`'s prompts use it too.
+3. **Questions that depend on others.** A question shown only when another
+   answer matches (`"when": {"install_gaming": true}`), the way `conditions`
+   work for packages. This is an engine change, and `check_answers` must skip
+   a hidden question.
+4. **One page per question, or a few per page**, chosen by the front-end. No
+   engine change, but long surveys get slow to click through.
+
+### D4. When answers are checked
+
+1. **When the person presses Next.** One `check_answers` call. Problems show
+   all at once.
+2. **As each row changes.** Problems show while typing. It means checking one
+   answer at a time: the engine has that check (`survey::validate`), but it's
+   private, so it would need to become public.
+3. **Both:** each row as it changes, then the whole survey (required
+   questions, unknown ids) on Next.
+
+### D5. Manifests from outside the ISO
+
+1. **Bundled only.** Simplest, and the only thing a first version needs.
+2. **Removable media.** Any `*.json` on a USB stick shows up in the list,
+   marked as coming from it. `main` did this.
+3. **A URL or a file chooser.** Typed in, or picked. A URL needs the network
+   and an answer to "do you trust this?", since a manifest runs hooks as root.
+4. **The marketplace.** Browse published setups. That needs signing and a
+   catalogue (Part 4).
+
+### D6. Questions every install asks: account, timezone, locale, keyboard
+
+Today the account and hostname are plan fields that the installer writes into
+the manifest. Timezone, locale and keyboard have no home yet.
+
+1. **Plan fields, written into the manifest by the installer.** That's how
+   `hostname` and `account` work now: `write_choices` writes them into the
+   staged manifest's `users` and `system`. Each new one needs the engine
+   field first, then a plan field, then a GUI row. The installer keeps a list
+   of fixed questions.
+2. **Survey questions in a Manifest OS base manifest.** The base manifest
+   (Part 4) asks for timezone, locale and keyboard as ordinary survey
+   questions, layered under every setup. The questions page shows them with
+   the setup's own. The installer has no fixed questions apart from the disk.
+   The account still needs the primary-user gap fixed.
+3. **Questions every manifest has, from the engine.** The engine defines
+   standard questions (`system.timezone`, `primary user`) that every survey
+   implicitly includes unless the manifest sets the value itself. Front-ends
+   render them like any other question. This is the largest engine change,
+   and the most uniform result: the TUI and `manifest install` ask them too.
+4. **A mix.** The account stays a page (1.5) because it's special, with a
+   confirmed password and a derived username. Everything else becomes survey
+   questions (2 or 3).
+
+### D7. The root account
+
+1. **Locked.** No root password, and the primary user has sudo. Most desktop
+   installers do this.
+2. **The same password as the primary user.**
+3. **Its own password**, asked on the account page. `main` asked for one.
+
+Whichever it is, it's a `users` entry in the manifest, not a command the
+installer runs (`configure_root_password` is a drift row).
+
+### D8. Which manifest the review page shows
+
+1. **The file as bundled.** Easy, but it isn't what gets installed: answers,
+   the account and the hostname are applied to it afterwards.
+2. **The manifest as it will be installed**, with answers, the account and
+   the hostname already applied. That's what single-source-of-truth asks for,
+   since this is the manifest the system will keep as
+   `/etc/manifest-os/system.json`. It needs the result from the engine: a
+   function or a `manifest render FILE --answers …` that returns the
+   resolved manifest. It also needs the installer's personalization to move
+   into the engine (the primary-user gap) or to be callable without
+   installing.
+3. **The summary, with the JSON behind an expander.** Either 1 or 2 underneath.
+
+### D9. Cancelling an install
+
+1. **No cancel once it starts.** The page says so before the button is
+   pressed.
+2. **Cancel until the disk is touched.** Possible during stage 1 (about 45
+   seconds). After that, no cancel.
+3. **Cancel any time.** `provision` handles SIGTERM by setting the engine's
+   cancel flag (`Ctx::with_cancel_flag` exists), stops at the next step and
+   sends `failed`. The disk is left half-written, and the done page says so.
+
+### D10. Where the log goes
+
+1. **Kept on the target** (`/var/log/manifest-os/install.log`) on success.
+   On failure, saved wherever the person picks.
+2. **Also copied to a writable USB stick** on failure, automatically. `main`
+   did this (`writable_removable_mounts`).
+3. **Shown, with a copy button.** Nothing is written anywhere.
+
+### D11. How tests drive the GUI
+
+1. **Keys through QEMU's monitor.** That's what `vm-screenshot.sh` does now.
+   Simple, but a change in the page layout breaks the key sequence.
+2. **The accessibility tree.** A test inside the VM finds widgets by role and
+   name over AT-SPI and clicks them. Robust to layout changes. It needs an
+   AT-SPI client on the ISO, or one carried in for tests.
+3. **A plan-only mode.** `manifest-gui --write-plan PATH` walks the pages and
+   writes the plan instead of installing. A test on this machine compares the
+   plan, with no VM needed, and `vm-test.sh` installs from it.
+4. **Screenshots compared with reference images.** This catches visual
+   regressions, but every libadwaita update changes pixels.
+
+### D12. Translations
+
+1. **None for now.** English only, and every string is written so it can be
+   translated later.
+2. **gettext.** GTK's own system, which translators know.
+3. **Fluent.** Handles plurals and grammar better, but GTK and the desktop
+   don't use it.
+
+`main` had its own table (`i18n.rs`).
+
+---
+
+## Part 2: Engine gaps the rewrite found
+
+Each of these is fixed in `manifest` first, then used here. More detail is in
+[HANDOFF.md](../HANDOFF.md#engine-gaps-found-by-the-rewrite).
+
+### 2.1 Bedrock's own settings (the first boot waits on Bedrock's init menu)
+
+`/bedrock/etc/bedrock.conf` holds Bedrock's settings, including the init menu,
+its timeout and the default init. Nothing writes it, so every installed
+system shows the menu and waits out the timeout on each boot. It belongs in
+the manifest, but the file only exists after the hijack, and the engine runs
+before it.
+
+1. **A `bedrock` block, applied on first boot.** The engine installs a
+   one-shot unit that applies the block once the hijack has finished.
+   `manifest sync` applies it after that.
+2. **Hijack first, engine second.** The installer converts to Bedrock before
+   the engine runs, so the engine writes `bedrock.conf` directly. That means
+   finishing the hijack inside the chroot, which Bedrock 0.7 doesn't do: it
+   completes on first boot. That's likely an upstream change.
+3. **An upstream option for hijack-time settings.** A PR to Bedrock lets the
+   installer pass settings (a `bedrock.conf` fragment) to `--hijack`. Per
+   "fix Bedrock upstream", that would be carried as a pinned patch until it
+   merges.
+4. **Settings the engine can write before the hijack.** If Bedrock reads
+   settings from somewhere the engine can reach beforehand, the engine writes
+   there. That needs checking against Bedrock's source.
+
+### 2.2 The primary user
+
+Manifests hardcode their user's name in `files` paths and owners. The
+installer renames the user by rewriting them (`repoint_home`), which is the
+OS doing a manifest's job.
+
+1. **`~` and `{{user}}` in `files`.** Paths and owners use them, and they mean
+   the first user in `users`. Renaming the user is then one field.
+2. **A `primary: true` flag on a user.** `~` means that user's home, and
+   front-ends set that user's name and password.
+3. **A separate `user` block** for the primary account, beside `users` for the
+   others.
+
+### 2.3 Secrets in the manifest
+
+The account password sits in the staged manifest during the install and is
+blanked afterwards.
+
+1. **A password from a survey `secret`.** `users[].password` refers to a
+   secret answer (`"{{secret:password}}"`). Secrets are kept only in the
+   answers file, which is deleted after the install.
+2. **Hashed before it reaches the engine.** The plan carries a crypt(3) hash,
+   and the manifest only ever holds the hash. A hash in the saved manifest is
+   less dangerous than plain text, but it still shouldn't sit in a file that
+   may be shared.
+3. **Both.** The secret comes in through a survey answer and is stored hashed.
+
+### 2.4 Strata on Bedrock
+
+The engine's `strata` block builds its own chroots under `/strata`, next to
+Bedrock's own strata.
+
+1. **The engine detects Bedrock** and uses `brl fetch`, so the same `strata`
+   block works on both.
+2. **A separate field** (`bedrock.strata`), used only on Bedrock.
+3. **Both backends, chosen per stratum.**
+
+---
+
+## Part 3: Speed, and installing offline
+
+An install now takes about 90 seconds in the VM. What's left, by stage:
+
+| Stage | Time | Where it goes |
+|---|---|---|
+| Checking this computer | 46 s | Mostly mirror ranking (`reflector`, up to 45 s). |
+| Installing the base system | 29 s | Installing 156 packages from the ISO. |
+| Applying your setup | 12 s | For the test manifest: `htop` and the bootloader. |
+
+### D13. Ranking mirrors
+
+1. **Skip it when the base system comes from the ISO.** Use the geo mirror
+   plus Arch's mirror-status list, unranked. Saves about 45 seconds. Large
+   setups then depend on whichever mirror the geo service picks.
+2. **Rank in the background.** Start `reflector` when the live system boots,
+   so it's done before the person reaches the review page.
+3. **Rank once, when the ISO is built.** Fast, but the ranking is from the
+   builder's location, not the user's, and it goes stale.
+4. **Keep it as it is.**
+
+### D14. How much the ISO carries
+
+1. **The base system only** (now). The ISO is 2.6 GB.
+2. **Also the packages of every bundled setup.** Installs of bundled setups
+   would download almost nothing, but desktops are large: the ISO could pass
+   8 GB.
+3. **Two ISOs:** a small network one, and a large one carrying everything.
+4. **A package cache on a second partition of the USB stick**, filled the
+   first time a setup is installed and reused on the next machine.
+
+### D15. Installing with no network at all
+
+1. **Never.** The package databases always sync, so the network is required
+   (now).
+2. **The base system offline.** The ISO carries a local repository (`repo-add`
+   database plus the files), and pacstrap uses it when offline. Setups that
+   need more packages still need the network, and the installed system's
+   packages are as old as the ISO until its first update.
+3. **Fully offline for bundled setups**, together with D14 option 2 or 3.
+
+### D16. A package cache for the VM tests
+
+Not needed while the test manifest is small. When the GUI tests install real
+desktops, each run downloads them again.
+
+1. **A caching proxy on this machine**, which the test VM's mirrorlist points
+   at. Every package is downloaded once. It needs a way to give the installer
+   a mirror (a plan field, or a kernel parameter the live system reads).
+2. **This machine's own pacman cache, shared into the VM** (virtiofs), and
+   added as a CacheDir. Only pacstrap sees it, unless the engine's chroot
+   gets it too.
+
+---
+
+## Part 4: After the graphical installer
+
+Each of these gets its own section in this document when work on it starts.
+
+1. **The Manifest OS base manifest**, layered under every setup: branding
+   (os-release, the logo), emergency recovery, System Snapshots and the update
+   repository. Each one needs engine changes first. If D6 picks option 2,
+   timezone, locale and keyboard live here.
+2. **The rest of `main`'s drift, one row at a time:** NVIDIA, printing,
+   autologin, network, os-prober. Each becomes an engine feature, then a field
+   the installer writes. The list is in HANDOFF.md under "Known drift".
+3. **Disk features, one per step:** alongside an existing OS (shrinking a
+   partition), LUKS, LVM, RAID1, swap and filesystem choice. These are the
+   OS's job. Each adds plan fields and an option on the disk page. `main` has
+   working code for all of them.
+4. **The TUI**, on the same contract: plan in, events out, describe for
+   manifests. If D2 picks option 2 or 4, it shares the live-system code.
+5. **System Snapshots, packaging, signing, the marketplace.**
+
+---
+
+## Part 5: Housekeeping
+
+- **The `bedrock` branch isn't pushed.** Everything since the skeleton exists
+  only on this machine.
+- **`/usr/bin/manifest` on the development machine is an old engine.** It
+  ignores `login.greeter_command`, so syncing with it would replace that
+  machine's greeter. Use a freshly built engine until the package is updated.
+- **The Windows apps VM on the development machine isn't declared in any
+  manifest.** That's drift: either capture it as a `windows` block or remove
+  it.
+- **`iso/build.sh` bundles every example in the engine checkout**, uncommitted
+  ones included. Building from a clean checkout (or a list of examples) would
+  keep work in progress off the ISO.
+
+---
+
+## Order of work
+
+Each step ends with the VM test passing and a commit.
+
+1. **Decide D1 and D2.** Every page after this depends on them.
+2. **The network page** (1.1), with the live-system code from `main`.
+3. **The questions page** (1.3). Decide D3 and D4 first. Test it with the
+   engine's `examples/reference/survey-demo.json` (text, secret, boolean and
+   select questions). Number, multiselect, path and color need a test manifest
+   of their own.
+4. **The disk page** (1.4), erasing only.
+5. **The account page** (1.5). Decide D6 and D7 first.
+6. **Review, installing and done** (1.6 to 1.8). Decide D8, D9 and D10 first.
+   After this, the ISO installs from the GUI.
+7. **The GUI install test** (1.10). Decide D11 first.
+8. **Bedrock's settings** (2.1), the most visible gap: every first boot waits
+   on it.
+9. Part 4, in its order.
