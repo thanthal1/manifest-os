@@ -57,11 +57,26 @@ pub fn open(path: &std::path::Path) -> std::io::Result<()> {
 pub fn emit(event: &Event) {
     let mut sink = SINK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(file) = sink.as_mut() {
-        if let Ok(line) = serde_json::to_string(event) {
-            let _ = writeln!(file, "{line}");
-            let _ = file.flush();
-        }
+        let _ = writeln!(file, "{}", line(event, now()));
+        let _ = file.flush();
     }
+}
+
+/// Seconds since the Unix epoch, with milliseconds.
+fn now() -> f64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (t.as_millis() as f64) / 1000.0
+}
+
+/// One event as a JSON line, stamped with `at`: when it happened, in seconds
+/// since the Unix epoch. A front-end can show elapsed time from it, and a
+/// test can time each stage.
+fn line(event: &Event, at: f64) -> String {
+    // Appended to the serialized object, so `event` stays the first key.
+    let json = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
+    let body = json.strip_suffix('}').unwrap_or(&json);
+    let sep = if body.ends_with('{') { "" } else { "," };
+    format!("{body}{sep}\"at\":{at}}}")
 }
 
 /// Begin stage `index` (counting from 1) of [`STAGES`].
@@ -89,5 +104,15 @@ mod tests {
         assert_eq!(e, r#"{"event":"stage","index":2,"total":6,"title":"Preparing the disk"}"#);
         let e = serde_json::to_string(&Event::Failed { message: "no disk" }).unwrap();
         assert_eq!(e, r#"{"event":"failed","message":"no disk"}"#);
+    }
+
+    #[test]
+    fn every_line_says_when() {
+        let l = line(&Event::Step { title: "Partitioning" }, 1766350000.25);
+        assert!(l.starts_with(r#"{"event":"step","#), "{l}");
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["event"], "step");
+        assert_eq!(v["title"], "Partitioning");
+        assert_eq!(v["at"], 1766350000.25);
     }
 }

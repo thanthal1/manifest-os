@@ -186,15 +186,18 @@ fn fix_clock(ctx: &Ctx) {
 }
 
 /// Point pacman at the Arch geo mirror plus speed-ranked backups, and use a
-/// curl downloader that retries instead of aborting on a slow mirror (pacman's
-/// own aborts at <1 byte/s for 10 s, which killed real installs). pacstrap
+/// curl downloader that is patient with a slow mirror (pacman's own aborts at
+/// <1 byte/s for 10 s, which killed real installs) but not with a dead one: a
+/// transfer stalled for a minute is retried, resuming where it stopped, and
+/// after five tries pacman moves on to the next mirror. Without the stall
+/// limit one dead connection hung an install for over an hour. pacstrap
 /// copies both into the new root. Best-effort.
 fn rank_mirrors(ctx: &Ctx) {
     if ctx.dry_run {
         return;
     }
     step("Selecting fast package mirrors");
-    let xfer = "XferCommand = /usr/bin/curl -fL -C - --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 -o %o %u";
+    let xfer = "XferCommand = /usr/bin/curl -fL -C - --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 --speed-limit 1 --speed-time 60 -o %o %u";
     let _ = ctx.shell(
         &format!(
             "printf 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\\n' > /etc/pacman.d/mirrorlist; \
@@ -357,9 +360,55 @@ echo "  · enabled ${size_mb}M compressed zram swap"
 /// A minimal Arch for the engine to run in. `mkinitcpio` is named so pacstrap
 /// doesn't prompt between `initramfs` providers; `curl` backs the downloader
 /// [`rank_mirrors`] configured, which pacstrap copies into the new root.
+pub const BASE_PACKAGES: [&str; 6] = ["base", "linux", "linux-firmware", "mkinitcpio", "sudo", "curl"];
+
+/// Where the live ISO keeps the package files of [`BASE_PACKAGES`] and their
+/// dependencies (iso/build.sh puts them there). Only pacstrap reads them: the
+/// engine's later installs run in the new root, which can't see the ISO. Read-only, and possibly older than the mirrors: pacman takes a
+/// file from here only when it's exactly the version it wants.
+pub const ISO_PACKAGE_CACHE: &str = "/usr/share/manifest-os/pkg";
+
 fn pacstrap(ctx: &Ctx) -> Result<()> {
     step("Installing the base system (pacstrap)");
-    ctx.sudo("pacstrap", &["-K", "/mnt", "base", "linux", "linux-firmware", "mkinitcpio", "sudo", "curl"])
+    let mut args = vec!["-K"];
+    let conf = "/tmp/manifest-os-pacstrap.conf";
+    let carried = std::fs::read_dir(ISO_PACKAGE_CACHE)
+        .map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".pkg.tar.zst")).count())
+        .unwrap_or(0);
+    if carried > 0 && !ctx.dry_run {
+        let live = std::fs::read_to_string("/etc/pacman.conf").context("reading /etc/pacman.conf")?;
+        std::fs::write(conf, with_cache_dirs(&live, &["/mnt/var/cache/pacman/pkg/", &format!("{ISO_PACKAGE_CACHE}/")]))
+            .with_context(|| format!("writing {conf}"))?;
+        ctx.sudo("mkdir", &["-p", "/mnt/var/cache/pacman/pkg"])?;
+        println!("  · {carried} packages come from this ISO; anything newer downloads");
+        // `-c` keeps pacstrap from replacing that CacheDir list with the new
+        // root's cache alone.
+        args.extend(["-c", "-C", conf]);
+    }
+    args.push("/mnt");
+    args.extend(BASE_PACKAGES);
+    ctx.sudo("pacstrap", &args)
+}
+
+/// `conf` (a pacman.conf) with its CacheDir lines replaced by `dirs`. pacman
+/// looks for a package in every CacheDir and downloads into the first writable
+/// one.
+fn with_cache_dirs(conf: &str, dirs: &[&str]) -> String {
+    let mut out = String::new();
+    for line in conf.lines() {
+        let bare = line.trim_start().trim_start_matches('#').trim_start();
+        if bare.starts_with("CacheDir") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        if line.trim() == "[options]" {
+            for d in dirs {
+                out.push_str(&format!("CacheDir = {d}\n"));
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -667,5 +716,12 @@ mod tests {
         assert_eq!(doc["files"][0]["path"], "/home/ada/.config/x");
         assert_eq!(doc["files"][0]["owner"], "ada:ada");
         assert_eq!(doc["files"][1]["path"], "/etc/y");
+    }
+
+    #[test]
+    fn cache_dirs_replace_the_old_ones_in_order() {
+        let conf = "[options]\n#CacheDir    = /var/cache/pacman/pkg/\nHoldPkg = pacman\n\n[core]\nInclude = x\n";
+        let got = with_cache_dirs(conf, &["/a/", "/b/"]);
+        assert_eq!(got, "[options]\nCacheDir = /a/\nCacheDir = /b/\nHoldPkg = pacman\n\n[core]\nInclude = x\n");
     }
 }

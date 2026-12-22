@@ -28,8 +28,12 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
 {"disk": "$disk", "manifest": "/root/vm-test.json",
  "account": {"username": "tester", "password": "test1234"}, "hostname": "vmtest"}
 EOF
-    manifest-os provision --plan /root/plan.json --events /root/events.jsonl --no-reboot
-    rc=$?
+    # Each log line gets the seconds since the install began, so a slow
+    # spot in the log shows itself.
+    start=$SECONDS
+    manifest-os provision --plan /root/plan.json --events /root/events.jsonl --no-reboot 2>&1 |
+        while IFS= read -r line; do printf '[+%5d s] %s\n' "$((SECONDS - start))" "$line"; done
+    rc=${PIPESTATUS[0]}
     rm -f /root/plan.json
     sed 's/^/EVENT /' /root/events.jsonl
 else

@@ -218,6 +218,33 @@ sed -e "s|^#\?CacheDir.*|CacheDir    = $here/cache/pkg/|" \
     -e "s|^Include = /etc/pacman.d/mirrorlist|Include = $mirrorlist|" \
     "$profile/pacman.conf" > "$here/cache/pacman.conf"
 
+# Carry the base system's package files on the ISO, so an install's pacstrap
+# takes them from here instead of downloading ~700 MiB from a mirror. That's
+# faster, works on a slow link, and is kinder to the mirrors. The list comes
+# from the installer itself (`manifest-os iso-packages`), so the two can't
+# drift. pacman resolves the dependencies against an empty database, as for a
+# fresh root; files already in the build's cache aren't downloaded again.
+# If the mirrors have moved on by install time, pacstrap simply downloads the
+# newer versions: pacman only takes a file that's exactly the version it wants.
+carried="$profile/airootfs/usr/share/manifest-os/pkg"
+rm -rf "$carried"
+mkdir -p "$carried"
+mapfile -t base_pkgs < <("$profile/airootfs/usr/local/bin/manifest-os" iso-packages)
+basedb="$(mktemp -d)"
+pacman -Syw --noconfirm --config "$here/cache/pacman.conf" --dbpath "$basedb" "${base_pkgs[@]}" >/dev/null
+# Each package's detached .sig comes along: Arch's databases no longer embed
+# signatures, and pacman downloads a cached package again when its .sig is
+# missing.
+pacman -Sp --config "$here/cache/pacman.conf" --dbpath "$basedb" "${base_pkgs[@]}" |
+    sed 's|.*/||' | while read -r f; do
+        for g in "$f" "$f.sig"; do
+            [[ -f "$here/cache/pkg/$g" ]] || { echo "ERROR: $g isn't in the build's package cache" >&2; exit 1; }
+            cp -l "$here/cache/pkg/$g" "$carried/" 2>/dev/null || cp "$here/cache/pkg/$g" "$carried/"
+        done
+    done
+rm -rf "$basedb"
+echo "carried: $(ls "$carried" | grep -vc '\.sig$') packages for the base system ($(du -sh "$carried" | cut -f1))"
+
 mkarchiso -v -C "$here/cache/pacman.conf" -w "$work" -o "$out" "$profile"
 
 # Fail loudly if the ISO's embedded binary isn't the one we just baked — the

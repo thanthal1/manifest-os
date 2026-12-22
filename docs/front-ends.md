@@ -75,14 +75,17 @@ parse it.
 
 ## Progress events
 
-One JSON object per line, tagged by `"event"`, flushed as each happens.
+One JSON object per line, tagged by `"event"`, flushed as each happens. Every
+event ends with `at`: when it happened, in seconds since the Unix epoch (with
+milliseconds). Use it for elapsed time; the difference between two `stage`
+events is how long a stage took.
 
 ```json
-{"event":"started","disk":"/dev/vda","manifest":"sway-pro","firmware":"uefi","dry_run":false,"stages":["Checking this computer","Preparing the disk","Installing the base system","Applying your setup","Converting to Bedrock Linux","Finishing"]}
-{"event":"stage","index":2,"total":6,"title":"Preparing the disk"}
-{"event":"step","title":"Partitioning"}
-{"event":"finished","reboot":true}
-{"event":"failed","message":"No internet connection. Connect to Wi-Fi or plug in an Ethernet cable, then try again: the base system is downloaded during install."}
+{"event":"started","disk":"/dev/vda","manifest":"sway-pro","firmware":"uefi","dry_run":false,"stages":["Checking this computer","Preparing the disk","Installing the base system","Applying your setup","Converting to Bedrock Linux","Finishing"],"at":1766350000.125}
+{"event":"stage","index":2,"total":6,"title":"Preparing the disk","at":1766350031.5}
+{"event":"step","title":"Partitioning","at":1766350032.07}
+{"event":"finished","reboot":true,"at":1766350560.9}
+{"event":"failed","message":"No internet connection. Connect to Wi-Fi or plug in an Ethernet cable, then try again: the base system is downloaded during install.","at":1766350004.2}
 ```
 
 | Event | When | Fields |

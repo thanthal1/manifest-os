@@ -63,6 +63,10 @@ enum Command {
         #[arg(long)]
         no_reboot: bool,
     },
+    /// Print the base system's packages, one per line. iso/build.sh puts them
+    /// (with their dependencies) on the ISO, so installs don't download them.
+    #[command(hide = true)]
+    IsoPackages,
 }
 
 fn main() {
@@ -76,6 +80,12 @@ fn main() {
 
 fn run() -> Result<()> {
     match Cli::parse().command {
+        Command::IsoPackages => {
+            for p in installer::BASE_PACKAGES {
+                println!("{p}");
+            }
+            Ok(())
+        }
         Command::Provision { file, plan, events: events_path, disk, user, password, hostname, answers, dry_run, no_reboot } => {
             if let Some(path) = &events_path {
                 events::open(path).with_context(|| format!("opening the events file {}", path.display()))?;

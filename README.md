@@ -68,8 +68,14 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
 **Done — the VM test loop** ([`scripts/vm-test.sh`](scripts/vm-test.sh)): one
 command builds the ISO, installs Manifest OS into a QEMU VM unattended, boots the
 result and checks that it came up as Bedrock Linux, with the `arch` stratum, the
-account and the hostname. It passes on UEFI and BIOS: about 10 minutes for the install
-and under a minute for the first boot, plus about 7 for a first ISO build.
+account and the hostname. It passes on UEFI and BIOS: about 3 minutes for the install
+and under a minute for the first boot, plus about 7 for a first ISO build. It prints
+how long each install stage took, from the progress events' timestamps.
+
+The ISO carries the base system's packages (about 700 MiB, with their signatures),
+so pacstrap reads them from the ISO and downloads only what has changed on the
+mirrors since the ISO was built. That cut the base system from 9 minutes or more
+to under 30 seconds, and it spares the mirrors.
 
 ```bash
 scripts/vm-test.sh              # build everything, test on UEFI

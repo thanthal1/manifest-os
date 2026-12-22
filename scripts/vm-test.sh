@@ -143,10 +143,21 @@ events="$(tr -d '\r' < "$out/install.log" | sed -n 's/^EVENT //p')"
 printf '%s\n' "$events" > "$out/events.jsonl"
 stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]*$' | paste -sd' ')"
 [[ $stages == "1 2 3 4 5 6" ]] || fail "the events didn't report the six stages in order (got: ${stages:-none})"
-[[ "$(tail -n1 <<<"$events")" == '{"event":"finished","reboot":false}' ]] ||
+[[ "$(tail -n1 <<<"$events")" == '{"event":"finished","reboot":false,"at":'* ]] ||
     fail "the events didn't end with finished: $(tail -n1 <<<"$events")"
 ! grep -q test1234 <<<"$events" || fail "the events contain the account password"
 echo "install: ok (events: 6 stages, then finished)"
+# How long each stage took, from the events' timestamps.
+python3 -I -c '
+import json, sys
+ev = [json.loads(l) for l in sys.stdin if l.strip()]
+marks = [(e["title"], e["at"]) for e in ev if e["event"] == "stage"]
+end = ev[-1]["at"]
+for i, (title, at) in enumerate(marks):
+    nxt = marks[i + 1][1] if i + 1 < len(marks) else end
+    print(f"  {nxt - at:7.0f} s  {title}")
+print(f"  {end - ev[0]["at"]:7.0f} s  in all")
+' <<<"$events" | tee "$out/timing.txt"
 
 # ---------------------------------------------------------------------------
 # 3. First boot
