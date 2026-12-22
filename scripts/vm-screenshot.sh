@@ -18,6 +18,14 @@
 #   wait:SECONDS                   wait, then take the shot
 #   exec:COMMAND                   run COMMAND as root inside the VM (through
 #                                  the guest agent) and print its output
+#   put:LOCAL=REMOTE               copy a file into the VM (mode 0755), e.g. a
+#                                  new /usr/local/bin/manifest-gui (the ISO's
+#                                  copy); then restart-gui runs it
+#   restart-gui                    start the graphical installer again
+#
+# --keep leaves the VM running after the actions; then --send ACTIONS... does
+# more actions on it (shots keep counting), and --stop powers it off. Use it
+# to work through pages one look at a time without booting again.
 #
 # --no-net boots without a network card, to see the offline pages.
 # --disk SIZE[:BUS] adds a blank disk (BUS is nvme, usb or virtio, the
@@ -37,17 +45,32 @@ wait=90
 nic=(-nic user,model=virtio-net-pci)
 actions=()
 disks=()
+keep=false send=false
+current="$repo/audit-results/vm-current"
 while (($#)); do
     case "$1" in
         --wait) wait="$2"; shift ;;
+        --keep) keep=true ;;
+        --send) send=true ;;
+        --stop)
+            [[ -f $current ]] && kill "$(cat "$(cat "$current")/qemu.pid")" 2>/dev/null && echo "stopped"
+            rm -f "$current"; exit 0 ;;
         --no-net) nic=(-nic none) ;;
         --disk) disks+=("$2"); shift ;;
-        -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) actions+=("$1") ;;
     esac
     shift
 done
 
+if $send; then
+    [[ -f $current ]] || { echo "no VM kept running: start one with --keep" >&2; exit 1; }
+    out="$(cat "$current")"
+    kill -0 "$(cat "$out/qemu.pid")" 2>/dev/null || { echo "the kept VM has stopped" >&2; rm -f "$current"; exit 1; }
+    first=$(find "$out" -maxdepth 1 -name 'shot-*.png' | wc -l)
+    wait=0
+else
+first=0
 iso="$(ls -t "$repo"/iso/out/*.iso 2>/dev/null | head -n1 || true)"
 [[ -f $iso ]] || { echo "no ISO in iso/out/: build one first" >&2; exit 1; }
 out="$repo/audit-results/vm-shots-$(date +%Y%m%d-%H%M%S)"
@@ -82,14 +105,19 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none \
     -device virtio-serial \
     -chardev "socket,path=$out/qga.sock,server=on,wait=off,id=qga0" \
     -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
-    -serial "file:$out/serial.log" -qmp "unix:$out/qmp.sock,server,nowait" &
-vm=$!
-trap 'kill "$vm" 2>/dev/null || true' EXIT
-
+    -serial "file:$out/serial.log" -qmp "unix:$out/qmp.sock,server,nowait" \
+    -daemonize -pidfile "$out/qemu.pid"
+if $keep; then
+    echo "$out" > "$current"
+else
+    trap 'kill "$(cat "$out/qemu.pid")" 2>/dev/null || true' EXIT
+fi
 echo "booting $iso; shots in $out"
-python3 -I - "$out" "$wait" "${actions[@]}" <<'PY'
+fi
+
+python3 -I - "$out" "$wait" "$first" "${actions[@]}" <<'PY'
 import base64, json, socket, sys, time
-out, wait, actions = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
+out, wait, first, actions = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
 
 def connect(path):
     for _ in range(100):
@@ -170,8 +198,30 @@ def guest(command, n):
         f.write(f"$ {command}\n{text}exit {st.get('exitcode')}\n")
     print(f"exec ({st.get('exitcode')}): {command}\n" + "".join("  " + l + "\n" for l in text.splitlines()))
 
-shot(0)
-for i, a in enumerate(actions, 1):
+def put(local, remote):
+    global qga
+    if qga is None:
+        qga = connect(f"{out}/qga.sock")
+        call(qga, "guest-sync", id=1)
+    h = call(qga, "guest-file-open", path=remote + ".new", mode="w")["return"]
+    with open(local, "rb") as f:
+        while chunk := f.read(1 << 20):
+            call(qga, "guest-file-write", handle=h, **{"buf-b64": base64.b64encode(chunk).decode()})
+    call(qga, "guest-file-close", handle=h)
+    guest(f"chmod 755 '{remote}.new' && mv '{remote}.new' '{remote}' && ls -la '{remote}'", "put")
+
+# The live ISO's own launch (.zlogin), on the first console.
+RESTART_GUI = (
+    "pkill -x manifest-gui; pkill -x cage; sleep 1; "
+    "export XDG_RUNTIME_DIR=/run/user/0 WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 "
+    "GSK_RENDERER=cairo GDK_BACKEND=wayland LIBSEAT_BACKEND=seatd; "
+    "setsid cage -s -- manifest-gui </dev/tty1 >/var/log/manifest-gui.log 2>&1 & sleep 4; pgrep -a cage"
+)
+
+if first == 0 or not actions:
+    shot(first)
+    first += 1
+for i, a in enumerate(actions, first):
     kind, _, arg = a.partition(":")
     if kind == "click":
         click(*map(float, arg.split(",")))
@@ -183,6 +233,10 @@ for i, a in enumerate(actions, 1):
         time.sleep(float(arg))
     elif kind == "exec":
         guest(arg, i)
+    elif kind == "put":
+        put(*arg.split("=", 1))
+    elif a == "restart-gui":
+        guest(RESTART_GUI, i)
     else:
         keys([chord.split("+") for chord in a.split(",")])
     time.sleep(2.5)
