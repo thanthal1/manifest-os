@@ -33,7 +33,10 @@ pub fn is_online() -> bool {
         Command::new(program).args(args).output().map(|o| o.status.success()).unwrap_or(false)
     };
     quiet("curl", &["-fsS", "-o", "/dev/null", "--max-time", "5", "-I", "https://archlinux.org"])
-        || quiet("ping", &["-c", "1", "-W", "2", "archlinux.org"])
+        // For when HTTPS can't work, such as with a wrong clock. Without -n,
+        // ping looks the address's name up too, and that can hang for good:
+        // its own limits don't cover lookups, so `timeout` does.
+        || quiet("timeout", &["-k", "1", "5", "ping", "-n", "-c", "1", "-W", "2", "archlinux.org"])
 }
 
 /// Waits up to `secs` for the network: right after boot, or right after
