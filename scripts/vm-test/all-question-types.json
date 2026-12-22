@@ -20,6 +20,7 @@
   "packages": ["git"],
   "conditional": [
     { "when": { "launcher": "steam" }, "packages": ["steam"] },
-    { "when": { "launcher": "lutris" }, "packages": ["lutris"] }
+    { "when": { "launcher": "lutris" }, "packages": ["lutris"] },
+    { "when": { "apps": "obs" }, "packages": ["obs-studio"] }
   ]
 }
