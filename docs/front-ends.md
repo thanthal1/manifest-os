@@ -14,6 +14,21 @@ Because every front-end runs the same command, the VM test
 ([`scripts/vm-test.sh`](../scripts/vm-test.sh)) tests the installer's path
 for all of them.
 
+## Showing a manifest before installing it
+
+A front-end shows what a manifest builds, asks its survey questions and checks
+the answers, all through the engine, never by reading the manifest itself:
+
+| Need | Rust (the `manifest` crate) | Any language |
+|---|---|---|
+| What it builds: name, description, desktop, kernel, strata, package count, survey | `manifest::describe::summary(raw)` | `manifest describe FILE` (JSON on stdout) |
+| Just the survey questions | `manifest::survey::questions(raw)` | the `survey` field of `manifest describe` |
+| Check answers by the install's own rules | `manifest::survey::check_answers(&questions, &answers)` | `manifest describe FILE --answers a.json`: a `problems` list, and exit code 1 if it isn't empty |
+
+Each problem names the question's `id` and a `message` a person can read
+("`blue` must be one of: dark, light"). Draw the questions with the widgets in
+[design.md](design.md#layout-of-the-installer).
+
 ## The install plan
 
 A JSON object. Only `disk` and `manifest` are required. Unknown fields are an
