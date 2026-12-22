@@ -172,6 +172,16 @@ Decision D11: how the tests drive the GUI.
 
 ### D1. How the GUI runs `provision`
 
+**Decided: option 1, a child process with events on a pipe.** The GUI starts
+`provision` with `gio::SubprocessLauncher`, passes the pipe's write end as fd 3
+(`take_fd`), and reads both the pipe and stdout asynchronously on the main
+loop. It keeps every event and log line it reads, for the failure page and
+for saving the log. The process boundary means a crash on one side can't take
+the other down: `events::emit` ignores a reader that has gone away, and Rust
+ignores SIGPIPE, so an install continues if the GUI dies.
+
+The options were:
+
 1. **A child process with events on a pipe.** The GUI spawns
    `manifest-os provision --plan … --events /dev/fd/3 --no-reboot`, reads the
    pipe on the GTK main loop, and reads stdout and stderr for the log view.
@@ -190,6 +200,15 @@ installed system adding a disk, say) would need polkit or `pkexec` around
 `provision`. That's out of scope for now.
 
 ### D2. Where live-system code lives (disks, Wi-Fi, the online check)
+
+**Decided: option 4, a library module and JSON subcommands.** The work lives
+in `manifest_os::live`, which the GUI calls directly on a worker thread.
+`manifest-os disks --json`, `manifest-os wifi scan --json` and the rest print
+what the module returns, for the TUI, scripts, other front-ends and the VM
+tests. That's the same shape as the engine's `describe::summary` and
+`manifest describe`.
+
+The options were:
 
 1. **In the GUI binary.** Quickest. The TUI would need its own copy.
 2. **A `live` module in the `manifest_os` library.** The GUI and the TUI share
@@ -489,7 +508,8 @@ Each of these gets its own section in this document when work on it starts.
 
 Each step ends with the VM test passing and a commit.
 
-1. **Decide D1 and D2.** Every page after this depends on them.
+1. **Decide D1 and D2.** Done: a child process with events on a pipe, and a
+   `live` module with JSON subcommands.
 2. **The network page** (1.1), with the live-system code from `main`.
 3. **The questions page** (1.3). Decide D3 and D4 first. Test it with the
    engine's `examples/reference/survey-demo.json` (text, secret, boolean and
