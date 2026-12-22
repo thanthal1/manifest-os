@@ -11,7 +11,7 @@ use manifest_os::events;
 use manifest_os::installer;
 use manifest_os::live;
 use manifest_os::plan::{Account, InstallPlan};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -115,6 +115,8 @@ fn main() {
         let message = format!("{e:#}");
         events::emit(&events::Event::Failed { message: &message });
         eprintln!("\nerror: {message}");
+        // While the log is kept, output reaches the screen through a thread.
+        manifest_os::log::settle();
         std::process::exit(1);
     }
 }
@@ -202,6 +204,9 @@ fn run() -> Result<()> {
             if let Some(path) = &events_path {
                 events::open(path).with_context(|| format!("opening the events file {}", path.display()))?;
             }
+            if !dry_run {
+                manifest_os::log::start(Path::new(manifest_os::log::LOG))?;
+            }
             let plan = match plan {
                 Some(path) => read_plan(&path)?,
                 None => {
@@ -212,7 +217,7 @@ fn run() -> Result<()> {
                         bail!("--disk is required (unless using --plan)");
                     };
                     let account = match (user, password) {
-                        (Some(username), Some(password)) => Some(Account { username, password }),
+                        (Some(username), Some(password)) => Some(Account { username, password, full_name: None }),
                         (None, None) => None,
                         _ => bail!("--user and --password go together"),
                     };
@@ -230,6 +235,7 @@ fn run() -> Result<()> {
             };
             installer::execute(&plan, &Ctx::new(dry_run))?;
             let reboot = !dry_run && !no_reboot;
+            manifest_os::log::settle();
             events::emit(&events::Event::Finished { reboot });
             if reboot {
                 installer::reboot();

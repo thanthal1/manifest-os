@@ -534,8 +534,16 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             row.set_activatable(true);
             let (nav, path, title, survey) = (nav.clone(), setup.path.clone(), setup.title(), s.survey.clone());
+            let setup_hostname = s.hostname.clone();
             row.connect_activated(move |_| {
-                let choices = Choices { manifest: path.clone(), answers: serde_json::Map::new(), disk: None };
+                let choices = Choices {
+                    manifest: path.clone(),
+                    answers: serde_json::Map::new(),
+                    disk: None,
+                    account: None,
+                    hostname: None,
+                    setup_hostname: setup_hostname.clone(),
+                };
                 if survey.is_empty() {
                     nav.push(&disk_page(&nav, choices, Vec::new()));
                 } else {
@@ -568,6 +576,11 @@ struct Choices {
     answers: Map<String, Value>,
     /// The disk to erase, once chosen.
     disk: Option<live::Disk>,
+    /// The person's account and the computer's name, once given.
+    account: Option<manifest_os::plan::Account>,
+    hostname: Option<String>,
+    /// The setup's own computer name, to suggest.
+    setup_hostname: Option<String>,
 }
 
 /// The setup's survey, drawn and checked by the engine's rules: questions
@@ -783,6 +796,18 @@ fn question_row(q: &Question, changed: Rc<dyn Fn(Change)>) -> Item {
             if let Some(at) = default_text.as_ref().and_then(|d| options.iter().position(|o| o == d)) {
                 r.set_selected(at as u32);
             }
+            // A long list (time zones, languages) is searched, not scrolled.
+            if options.len() > 12 {
+                // "dublin" finds Europe/Dublin. Set before the search is
+                // turned on: the row's filter takes the mode it had then.
+                r.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
+                r.set_expression(Some(gtk::PropertyExpression::new(
+                    gtk::StringObject::static_type(),
+                    None::<&gtk::Expression>,
+                    "string",
+                )));
+                r.set_enable_search(true);
+            }
             let c = changed.clone();
             r.connect_selected_notify(move |_| c(Change::Edited));
             let r2 = r.clone();
@@ -960,7 +985,7 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
         let mut choices = choices.clone();
         choices.disk = picker.chosen.borrow().clone();
         if choices.disk.is_some() {
-            nav.push(&next_page(choices, &questions));
+            nav.push(&account_page(&nav, choices, questions.clone()));
         }
     });
     parts.page
@@ -1097,36 +1122,672 @@ fn disk_row(picker: &Rc<DiskPicker>, disk: &live::Disk, group: &mut Option<gtk::
 }
 
 // ---------------------------------------------------------------------------
-// Next: the account (not built yet)
+// The account
 // ---------------------------------------------------------------------------
 
-/// Stands in for the account page until it's built: shows what's been
-/// chosen, with secrets hidden.
-fn next_page(choices: Choices, questions: &[Question]) -> adw::NavigationPage {
-    let shown: Map<String, Value> = choices
-        .answers
-        .iter()
-        .map(|(id, v)| {
-            let secret = questions.iter().any(|q| &q.id == id && q.qtype == "secret");
-            (id.clone(), if secret { Value::String("••••••".into()) } else { v.clone() })
-        })
-        .collect();
-    let plan = serde_json::json!({
-        "disk": choices.disk.as_ref().map(|d| d.path.clone()),
-        "manifest": choices.manifest,
-        "answers": shown,
+/// The person's account and the computer's name. The account administers
+/// the system (sudo); root is locked (docs/installer-plan.md, D7). The
+/// checks are `manifest_os::plan`'s, the same `provision` uses.
+fn account_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Question>) -> adw::NavigationPage {
+    let body = column();
+    body.append(&heading(
+        "Your account",
+        "You sign in with this account. It can install software and change the system's settings.",
+    ));
+
+    let entry = |title: &str| adw::EntryRow::builder().title(title).build();
+    let full_name = entry("Full name");
+    let username = entry("Username");
+    let password: adw::EntryRow = adw::PasswordEntryRow::builder().title("Password").build().upcast();
+    let confirm: adw::EntryRow = adw::PasswordEntryRow::builder().title("Confirm password").build().upcast();
+    let hostname = entry("Computer name");
+
+    let person = adw::PreferencesGroup::new();
+    for r in [&full_name, &username, &password, &confirm] {
+        person.add(r);
+    }
+    let computer = adw::PreferencesGroup::builder()
+        .title("This computer")
+        .description("How it's known on the network.")
+        .build();
+    computer.add(&hostname);
+    let problem = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
+    problem.add_css_class("error");
+    body.append(&person);
+    body.append(&computer);
+    body.append(&problem);
+
+    // Filled in from the full name until edited by hand.
+    let username_typed = Rc::new(Cell::new(false));
+    let hostname_typed = Rc::new(Cell::new(false));
+    let suggest_hostname = {
+        let setup = choices.setup_hostname.clone();
+        move |user: &str| match &setup {
+            Some(h) => h.clone(),
+            None if user.is_empty() => "manifest-os".to_string(),
+            None => format!("{user}-pc"),
+        }
+    };
+    hostname.set_text(&suggest_hostname(""));
+    if let Some(acct) = &choices.account {
+        full_name.set_text(acct.full_name.as_deref().unwrap_or_default());
+        username.set_text(&acct.username);
+        username_typed.set(true);
+    }
+    if let Some(h) = &choices.hostname {
+        hostname.set_text(h);
+        hostname_typed.set(true);
+    }
+
+    {
+        let (username, hostname, ut, ht) = (username.clone(), hostname.clone(), username_typed.clone(), hostname_typed.clone());
+        let suggest = suggest_hostname.clone();
+        full_name.connect_changed(move |f| {
+            if !ut.get() {
+                let user = manifest_os::plan::username_for(&f.text());
+                username.set_text(&user);
+                if !ht.get() {
+                    hostname.set_text(&suggest(&user));
+                }
+            }
+        });
+    }
+    // A change the page made itself (above) runs these too, while the
+    // person's focus is elsewhere: only a change typed into the row counts.
+    for (row, typed) in [(&username, &username_typed), (&hostname, &hostname_typed)] {
+        let typed = typed.clone();
+        row.connect_changed(move |r| {
+            if r.has_focus() || r.focus_child().is_some() {
+                typed.set(true);
+            }
+        });
+    }
+
+    let parts = page_parts("Your account", "account", &body);
+    let next = continue_bar(&parts, "Continue");
+    let nav = nav.clone();
+    next.connect_clicked(move |_| {
+        for r in [&username, &password, &confirm, &hostname] {
+            r.remove_css_class("error");
+        }
+        let (user, pass, again, host) = (username.text(), password.text(), confirm.text(), hostname.text());
+        let found = if let Some(p) = manifest_os::plan::username_problem(&user) {
+            Some((&username, p))
+        } else if pass.is_empty() {
+            Some((&password, "Choose a password.".to_string()))
+        } else if pass != again {
+            Some((&confirm, "The passwords don't match.".to_string()))
+        } else {
+            manifest_os::plan::hostname_problem(&host).map(|p| (&hostname, p))
+        };
+        if let Some((row, message)) = found {
+            row.add_css_class("error");
+            row.grab_focus();
+            problem.set_text(&message);
+            problem.set_visible(true);
+            return;
+        }
+        problem.set_visible(false);
+        let mut choices = choices.clone();
+        let full = full_name.text().trim().to_string();
+        choices.account = Some(manifest_os::plan::Account {
+            username: user.to_string(),
+            password: pass.to_string(),
+            full_name: (!full.is_empty()).then_some(full),
+        });
+        choices.hostname = Some(host.trim().to_string());
+        nav.push(&review_page(&nav, choices, questions.clone()));
     });
-    let text = gtk::Label::builder()
-        .label(serde_json::to_string_pretty(&plan).unwrap_or_default())
+    parts.page
+}
+
+// ---------------------------------------------------------------------------
+// Review
+// ---------------------------------------------------------------------------
+
+/// The plan the review page writes and `provision` reads. It holds the
+/// password, so it's readable only by root and deleted when the install ends.
+const PLAN_FILE: &str = "/run/manifest-os/plan.json";
+const MASK: &str = "••••••";
+
+impl Choices {
+    fn plan(&self) -> manifest_os::plan::InstallPlan {
+        manifest_os::plan::InstallPlan {
+            disk: self.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default(),
+            manifest: self.manifest.to_string_lossy().into_owned(),
+            account: self.account.clone(),
+            hostname: self.hostname.clone(),
+            answers: self.answers.clone(),
+        }
+    }
+}
+
+/// The manifest as it will be installed (docs/installer-plan.md, D8), with
+/// the password and every `secret` answer hidden.
+fn shown_manifest(choices: &Choices, questions: &[Question]) -> Result<String, String> {
+    let raw = std::fs::read_to_string(&choices.manifest)
+        .map_err(|e| format!("Can't read {}: {e}", choices.manifest.display()))?;
+    let mut m = choices.plan().installed_manifest(&raw).map_err(|e| format!("{e:#}"))?;
+    if let Some(users) = m.get_mut("users").and_then(Value::as_array_mut) {
+        for u in users.iter_mut().filter_map(Value::as_object_mut) {
+            if u.contains_key("password") {
+                u.insert("password".into(), MASK.into());
+            }
+        }
+    }
+    for q in questions.iter().filter(|q| q.qtype == "secret") {
+        if let Some(Value::String(secret)) = choices.answers.get(&q.id).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+            mask_strings(&mut m, secret);
+        }
+    }
+    Ok(serde_json::to_string_pretty(&m).unwrap_or_default())
+}
+
+fn mask_strings(v: &mut Value, secret: &str) {
+    match v {
+        Value::String(s) if s.contains(secret) => *s = s.replace(secret, MASK),
+        Value::Array(a) => a.iter_mut().for_each(|v| mask_strings(v, secret)),
+        Value::Object(o) => o.values_mut().for_each(|v| mask_strings(v, secret)),
+        _ => {}
+    }
+}
+
+/// An answer as the review shows it.
+fn answer_text(q: &Question, v: &Value) -> String {
+    match v {
+        _ if q.qtype == "secret" => MASK.to_string(),
+        Value::Bool(true) => "Yes".into(),
+        Value::Bool(false) => "No".into(),
+        Value::Array(items) if items.is_empty() => "None".into(),
+        Value::Array(items) => items.iter().map(value_text).collect::<Vec<_>>().join(", "),
+        other => value_text(other),
+    }
+}
+
+fn info_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).subtitle_selectable(true).build()
+}
+
+/// Everything chosen, and the manifest that will be installed. The button
+/// erases the disk: once the install starts it can't be stopped (D9), and
+/// the page says so first.
+fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Question>) -> adw::NavigationPage {
+    let body = column();
+    body.append(&heading("Review", "Check what will be installed. Nothing has been changed yet."));
+
+    let summary = std::fs::read_to_string(&choices.manifest).ok().and_then(|raw| manifest::describe::summary(&raw).ok());
+    let stem = choices.manifest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let setup_name = summary.as_ref().map(|s| s.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or(stem);
+
+    let setup = adw::PreferencesGroup::builder().title("Setup").build();
+    setup.add(&info_row(&setup_name, summary.as_ref().map(|s| s.description.as_str()).unwrap_or_default()));
+    body.append(&setup);
+
+    let disk_title = choices.disk.as_ref().map(|d| d.title()).unwrap_or_default();
+    if let Some(d) = &choices.disk {
+        let group = adw::PreferencesGroup::builder().title("Disk").build();
+        let row = info_row(&d.title(), &erase_warning(d));
+        row.add_prefix(&gtk::Image::from_icon_name("drive-harddisk-symbolic"));
+        group.add(&row);
+        body.append(&group);
+    }
+
+    if let Some(a) = &choices.account {
+        let group = adw::PreferencesGroup::builder().title("Account").build();
+        let who = a.full_name.clone().unwrap_or_else(|| a.username.clone());
+        group.add(&info_row(&who, &format!("Username {}. Can administer the system; root is locked.", a.username)));
+        if let Some(h) = &choices.hostname {
+            group.add(&info_row("Computer name", h));
+        }
+        body.append(&group);
+    }
+
+    let asked = survey::asked(&questions, &choices.answers);
+    let answered: Vec<(&Question, &Value)> = questions
+        .iter()
+        .zip(asked)
+        .filter(|(_, asked)| *asked)
+        .filter_map(|(q, _)| choices.answers.get(&q.id).map(|v| (q, v)))
+        .collect();
+    if !answered.is_empty() {
+        let group = adw::PreferencesGroup::builder().title("Your answers").build();
+        for (q, v) in answered {
+            group.add(&info_row(&q.label, &answer_text(q, v)));
+        }
+        body.append(&group);
+    }
+
+    let shown = shown_manifest(&choices, &questions);
+    match &shown {
+        Ok(text) => {
+            let json = gtk::Label::builder().label(text).xalign(0.0).yalign(0.0).selectable(true).build();
+            json.add_css_class("monospace");
+            json.set_margin_top(12);
+            json.set_margin_bottom(12);
+            json.set_margin_start(12);
+            json.set_margin_end(12);
+            let scroller = gtk::ScrolledWindow::builder().min_content_height(320).max_content_height(480).child(&json).build();
+            scroller.add_css_class("card");
+            let expander = gtk::Expander::builder()
+                .label("The manifest that will be installed")
+                .child(&scroller)
+                .build();
+            body.append(&expander);
+        }
+        Err(e) => {
+            let problem = gtk::Label::builder()
+                .label(format!("This can't be installed yet: {e}"))
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            problem.add_css_class("error");
+            body.append(&problem);
+        }
+    }
+    let note = gtk::Label::builder()
+        .label("Once the install starts it can't be stopped. It takes a few minutes and needs the internet.")
         .xalign(0.0)
         .wrap(true)
         .build();
-    text.add_css_class("monospace");
-    let status = adw::StatusPage::builder()
-        .icon_name("avatar-default-symbolic")
-        .title("Your account comes next")
-        .description("That page isn't built yet. So far the plan holds:")
-        .child(&text)
+    note.add_css_class("dim-label");
+    body.append(&note);
+
+    let parts = page_parts("Review", "review", &body);
+    let install = continue_bar(&parts, &format!("Erase {disk_title} and install"));
+    install.remove_css_class("suggested-action");
+    install.add_css_class("destructive-action");
+    install.set_sensitive(shown.is_ok() && choices.disk.is_some());
+    let (nav, toasts) = (nav.clone(), parts.toasts.clone());
+    install.connect_clicked(move |_| match write_plan(&choices.plan()) {
+        Ok(()) => nav.push(&installing_page(&nav, &setup_name, &choices)),
+        Err(e) => toast(&toasts, &format!("Couldn't write the install plan: {e}")),
+    });
+    parts.page
+}
+
+fn write_plan(plan: &manifest_os::plan::InstallPlan) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all("/run/manifest-os")?;
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(PLAN_FILE)?;
+    f.write_all(serde_json::to_string(plan)?.as_bytes())
+}
+
+// ---------------------------------------------------------------------------
+// Installing
+// ---------------------------------------------------------------------------
+
+/// What the install sends the page, from the threads reading `provision`.
+enum Progress {
+    Event(Value),
+    Log(String),
+    Exited(Option<i32>),
+}
+
+/// How the install ended, once it has.
+enum Outcome {
+    Finished,
+    Failed(String),
+}
+
+/// `manifest-os provision` with the plan, its progress events on a pipe as
+/// fd 3 and its log on another (docs/installer-plan.md, D1). It runs with
+/// `--no-reboot`: the done page restarts.
+fn start_install(tx: std::sync::mpsc::Sender<Progress>) -> std::io::Result<()> {
+    use std::io::{BufRead, Read};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let (events_r, events_w) = std::io::pipe()?;
+    let (log_r, log_w) = std::io::pipe()?;
+    let bin = std::env::var_os("MANIFEST_OS_BIN").unwrap_or_else(|| "manifest-os".into());
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(["provision", "--plan", PLAN_FILE, "--events", "/dev/fd/3", "--no-reboot"])
+        .stdin(std::process::Stdio::null())
+        .stdout(log_w.try_clone()?)
+        .stderr(log_w);
+    let fd = events_w.as_raw_fd();
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            let ok = if fd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0) >= 0
+            } else {
+                libc::dup2(fd, 3) >= 0
+            };
+            if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+    }
+    let mut child = cmd.spawn()?;
+    // The child has its own copies: without closing ours, the readers would
+    // never see the end.
+    drop(cmd);
+    drop(events_w);
+
+    let log_tx = tx.clone();
+    std::thread::spawn(move || {
+        let mut log_r = log_r;
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = log_r.read(&mut buf) {
+            if n == 0 || log_tx.send(Progress::Log(String::from_utf8_lossy(&buf[..n]).into_owned())).is_err() {
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(events_r).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                let _ = tx.send(Progress::Event(v));
+            }
+        }
+        let code = child.wait().ok().and_then(|s| s.code());
+        let _ = tx.send(Progress::Exited(code));
+    });
+    Ok(())
+}
+
+/// One stage's row: a number while it waits, a spinner while it runs, a
+/// check when done.
+struct StageRow {
+    row: adw::ActionRow,
+    mark: gtk::Stack,
+}
+
+impl StageRow {
+    fn new(index: usize, title: &str) -> StageRow {
+        let mark = gtk::Stack::builder().width_request(24).build();
+        let number = gtk::Label::new(Some(&index.to_string()));
+        number.add_css_class("dim-label");
+        mark.add_named(&number, Some("waiting"));
+        mark.add_named(&gtk::Spinner::builder().spinning(true).build(), Some("running"));
+        mark.add_named(&gtk::Image::from_icon_name("object-select-symbolic"), Some("done"));
+        let failed = gtk::Image::from_icon_name("dialog-error-symbolic");
+        failed.add_css_class("error");
+        mark.add_named(&failed, Some("failed"));
+        let row = adw::ActionRow::builder().title(title).use_markup(false).build();
+        row.add_prefix(&mark);
+        StageRow { row, mark }
+    }
+
+    fn set(&self, state: &str) {
+        self.mark.set_visible_child_name(state);
+        if state != "running" {
+            self.row.set_subtitle("");
+        }
+    }
+}
+
+/// The install, drawn from `provision`'s events only (never its log): the
+/// six stages, the current step, the time so far, and the log behind an
+/// expander. No Back, and no cancel (D9).
+fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) -> adw::NavigationPage {
+    let body = column();
+    body.append(&heading("Installing", "This takes a few minutes. Keep the computer on and connected."));
+
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    list.add_css_class("boxed-list");
+    let stages: Vec<StageRow> = manifest_os::events::STAGES
+        .iter()
+        .enumerate()
+        .map(|(i, title)| StageRow::new(i + 1, title))
+        .collect();
+    for s in &stages {
+        list.append(&s.row);
+    }
+    body.append(&list);
+
+    let bar = gtk::ProgressBar::new();
+    let elapsed = gtk::Label::builder().xalign(0.0).label("0:00").build();
+    elapsed.add_css_class("dim-label");
+    elapsed.add_css_class("numeric");
+    body.append(&bar);
+    body.append(&elapsed);
+
+    let log = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(12)
+        .bottom_margin(12)
+        .left_margin(12)
+        .right_margin(12)
         .build();
-    page("Account", "account", &status)
+    let end = log.buffer().create_mark(None, &log.buffer().end_iter(), false);
+    let scroller = gtk::ScrolledWindow::builder().min_content_height(260).child(&log).build();
+    scroller.add_css_class("card");
+    body.append(&gtk::Expander::builder().label("Details").child(&scroller).build());
+
+    let parts = page_parts("Installing", "installing", &body);
+    parts.page.set_can_pop(false);
+    parts.header.set_show_back_button(false);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Err(e) = start_install(tx) {
+        let _ = std::fs::remove_file(PLAN_FILE);
+        let (nav, disk) = (nav.clone(), choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default());
+        let message = format!("The installer couldn't start: {e}");
+        glib::idle_add_local_once(move || nav.push(&failed_page(&nav, &message, "", &saved_with_disk(&[], &disk, false))));
+        return parts.page;
+    }
+
+    // Closing the window would leave the install running unseen: not while
+    // it runs.
+    let installing = Rc::new(Cell::new(true));
+    if let Some(window) = nav.root().and_downcast::<gtk::Window>() {
+        let installing = installing.clone();
+        window.connect_close_request(move |_| {
+            if installing.get() { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        });
+    }
+
+    let began = std::time::Instant::now();
+    let mut outcome: Option<Outcome> = None;
+    let mut current = 0usize;
+    let mut tail = String::new();
+    let mut saved: Vec<(String, String)> = Vec::new();
+    let (nav, setup, disk) = (nav.clone(), setup.to_string(), choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default());
+    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+        let secs = began.elapsed().as_secs();
+        elapsed.set_label(&format!("{}:{:02}", secs / 60, secs % 60));
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                Progress::Log(text) => {
+                    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                    let buffer = log.buffer();
+                    buffer.insert(&mut buffer.end_iter(), &text);
+                    log.scroll_mark_onscreen(&end);
+                    tail.push_str(&text);
+                    if tail.len() > 64_000 {
+                        let cut = tail.len() - 32_000;
+                        let cut = (cut..tail.len()).find(|&i| tail.is_char_boundary(i)).unwrap_or(cut);
+                        tail.drain(..cut);
+                    }
+                }
+                Progress::Event(e) => match e["event"].as_str().unwrap_or_default() {
+                    "stage" => {
+                        let index = e["index"].as_u64().unwrap_or(1) as usize;
+                        let total = e["total"].as_u64().unwrap_or(stages.len() as u64).max(1) as f64;
+                        for (i, s) in stages.iter().enumerate() {
+                            s.set(if i + 1 < index { "done" } else if i + 1 == index { "running" } else { "waiting" });
+                        }
+                        current = index;
+                        bar.set_fraction((index - 1) as f64 / total);
+                    }
+                    "step" => {
+                        if let Some(s) = current.checked_sub(1).and_then(|i| stages.get(i)) {
+                            s.row.set_subtitle(e["title"].as_str().unwrap_or_default());
+                        }
+                    }
+                    "log_saved" => {
+                        let (path, place) = (e["path"].as_str().unwrap_or_default(), e["place"].as_str().unwrap_or_default());
+                        saved.push((place.to_string(), path.to_string()));
+                    }
+                    "finished" => {
+                        stages.iter().for_each(|s| s.set("done"));
+                        bar.set_fraction(1.0);
+                        outcome = Some(Outcome::Finished);
+                    }
+                    "failed" => {
+                        if let Some(s) = current.checked_sub(1).and_then(|i| stages.get(i)) {
+                            s.set("failed");
+                        }
+                        outcome = Some(Outcome::Failed(e["message"].as_str().unwrap_or("The install failed.").to_string()));
+                    }
+                    _ => {}
+                },
+                Progress::Exited(code) => {
+                    installing.set(false);
+                    let _ = std::fs::remove_file(PLAN_FILE);
+                    let touched = current >= 2;
+                    let next = match outcome.take() {
+                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup),
+                        Some(Outcome::Failed(message)) => {
+                            failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &disk, touched))
+                        }
+                        _ => failed_page(
+                            &nav,
+                            &format!("The installer stopped without finishing (exit code {}).", code.map_or("none".into(), |c| c.to_string())),
+                            &last_lines(&tail, 40),
+                            &saved_with_disk(&saved, &disk, touched),
+                        ),
+                    };
+                    nav.push(&next);
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    parts.page
+}
+
+/// The log copies `provision` made, plus the disk it installed to, which
+/// the failed page needs to save another copy without touching it.
+struct Saved {
+    copies: Vec<(String, String)>,
+    disk: String,
+    /// Whether the install got as far as the disk (stage 2).
+    touched: bool,
+}
+
+fn saved_with_disk(copies: &[(String, String)], disk: &str, touched: bool) -> Saved {
+    Saved { copies: copies.to_vec(), disk: disk.to_string(), touched }
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Done, or failed
+// ---------------------------------------------------------------------------
+
+fn done_page(setup: &str) -> adw::NavigationPage {
+    let restart = pill("Restart", true);
+    restart.connect_clicked(|b| {
+        b.set_sensitive(false);
+        background(manifest_os::installer::reboot, |_| {});
+    });
+    let status = adw::StatusPage::builder()
+        .icon_name("object-select-symbolic")
+        .title("Manifest OS is installed")
+        .description(glib::markup_escape_text(&format!(
+            "Remove the installation media, then restart to start using {setup}. The install log is kept in /var/log/manifest-install.log."
+        )))
+        .child(&restart)
+        .build();
+    let parts = page_parts("Installed", "done", &status);
+    parts.page.set_can_pop(false);
+    parts.header.set_show_back_button(false);
+    parts.page
+}
+
+/// Where the log went, in a sentence.
+fn saved_text(copies: &[(String, String)]) -> String {
+    let usb: Vec<String> = copies
+        .iter()
+        .filter(|(place, _)| place == "usb")
+        .map(|(_, path)| path.clone())
+        .collect();
+    if usb.is_empty() {
+        "To keep the log, plug in a USB stick and save it.".to_string()
+    } else {
+        format!("A copy of the log is on your USB stick: {}.", usb.join(", "))
+    }
+}
+
+/// The error, the end of the log, and where the log was saved (D10: on a
+/// failure it's copied to every writable USB stick). Try again goes back to
+/// the review page; the disk may be half-written, and the page says so.
+fn failed_page(nav: &adw::NavigationView, message: &str, tail: &str, saved: &Saved) -> adw::NavigationPage {
+    let body = column();
+    let status = adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title("The install didn't finish")
+        .description(glib::markup_escape_text(message))
+        .build();
+    body.append(&status);
+    let note = |text: &str| {
+        let l = gtk::Label::builder().label(text).xalign(0.0).wrap(true).build();
+        l.add_css_class("dim-label");
+        l
+    };
+    body.append(&note(if saved.touched {
+        "The disk may be partly written. It won't start a working system until an install finishes."
+    } else {
+        "Nothing on the disk was changed."
+    }));
+    let where_label = note(&saved_text(&saved.copies));
+    body.append(&where_label);
+
+    if !tail.is_empty() {
+        let text = gtk::Label::builder().label(tail).xalign(0.0).selectable(true).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build();
+        text.add_css_class("monospace");
+        text.set_margin_top(12);
+        text.set_margin_bottom(12);
+        text.set_margin_start(12);
+        text.set_margin_end(12);
+        let scroller = gtk::ScrolledWindow::builder().min_content_height(260).child(&text).build();
+        scroller.add_css_class("card");
+        body.append(&gtk::Expander::builder().label("The end of the log").child(&scroller).build());
+    }
+
+    let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
+    let save = pill("Save the log to a USB stick", false);
+    let again = pill("Try again", true);
+    buttons.append(&save);
+    buttons.append(&again);
+    body.append(&buttons);
+
+    let parts = page_parts("Not installed", "failed", &body);
+    parts.page.set_can_pop(false);
+    parts.header.set_show_back_button(false);
+
+    let (toasts, disk) = (parts.toasts.clone(), saved.disk.clone());
+    save.connect_clicked(move |b| {
+        b.set_sensitive(false);
+        let (b, toasts, where_label, disk) = (b.clone(), toasts.clone(), where_label.clone(), disk.clone());
+        background(
+            move || {
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+                live::save_to_usb(Path::new(manifest_os::log::LOG), &format!("manifest-install-{stamp}.log"), &disk)
+            },
+            move |copies| {
+                b.set_sensitive(true);
+                if copies.is_empty() {
+                    toast(&toasts, "No writable USB stick found. Plug one in and try again.");
+                } else {
+                    let copies: Vec<(String, String)> = copies.into_iter().map(|(_, path)| ("usb".to_string(), path)).collect();
+                    where_label.set_label(&saved_text(&copies));
+                    toast(&toasts, "Saved the log.");
+                }
+            },
+        );
+    });
+    let nav = nav.clone();
+    again.connect_clicked(move |_| {
+        nav.pop_to_tag("review");
+    });
+    parts.page
 }

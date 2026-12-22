@@ -553,7 +553,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/thanthal1/manifest?branch=main#e17fd77dbc0f6641c103f9a904635527cba4658c"
+source = "git+https://github.com/thanthal1/manifest?branch=main#d59cfd78c81b87797e22634edcb5e792f635c128"
 dependencies = [
  "anyhow",
  "clap",
@@ -570,6 +570,7 @@ dependencies = [
  "clap",
  "gtk4",
  "libadwaita",
+ "libc",
  "manifest",
  "serde",
  "serde_json",

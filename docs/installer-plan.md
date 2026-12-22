@@ -114,7 +114,7 @@ Decision: D2 (where live-system code lives).
 | Shows | Full name, username (filled in from the full name, and editable), password with a confirmation, and the computer's name. |
 | Writes into the plan | `account.username`, `account.password` and `hostname`. |
 | Checking | The username must survive the installer's own clean-up (`sanitize_username`) unchanged, or the page shows what it will become. The two passwords must match, and an empty password isn't allowed. The hostname must be a valid name. |
-| Missing today | The full name (no plan field yet), autologin (a drift row: it needs a `login` field in the engine), and the root account (see D7). |
+| Missing today | Autologin (a drift row: it needs a `login` field in the engine). |
 
 This page overlaps the setup's survey: a setup's survey may already ask for a
 username. Decision D6 is how the two fit together, and it's tied to the
@@ -297,6 +297,18 @@ the manifest. Timezone, locale and keyboard have no home yet.
    confirmed password and a derived username. Everything else becomes survey
    questions (2 or 3).
 
+**Decided: option 4, the account as its own page, with the rest as
+questions every install asks from the engine (option 3).** The engine
+(`manifest` 5a2308c) adds `system.timezone`, `system.locale` and
+`system.keyboard` to every survey unless the manifest sets them, as
+searchable lists read from the live system, under "Language and region".
+An answer is written into `system`; with none, nothing is. `system.keyboard`
+is new: the XKB layout for desktops, which also picks the console keymap.
+The bundled setups stopped hardcoding UTC and `en_US.UTF-8` so they're
+asked. The account page asks the full name (a new `full_name` on `users`),
+username, password and the computer's name, checked by `manifest_os::plan`
+(`username_problem`, `hostname_problem`), the same checks `provision` uses.
+
 ### D7. The root account
 
 1. **Locked.** No root password, and the primary user has sudo. Most desktop
@@ -306,6 +318,12 @@ the manifest. Timezone, locale and keyboard have no home yet.
 
 Whichever it is, it's a `users` entry in the manifest, not a command the
 installer runs (`configure_root_password` is a drift row).
+
+**Decided: option 1, locked.** The installer adds `{ "name": "root",
+"locked": true }` to the staged manifest unless the manifest says what root
+is. The engine (`manifest` 52addd4) locks it only beside a `sudo` user, and
+lets rescue and emergency mode open a root shell without a password
+(`SYSTEMD_SULOGIN_FORCE`), which `main` did with `enable_emergency_recovery`.
 
 ### D8. Which manifest the review page shows
 
@@ -321,6 +339,14 @@ installer runs (`configure_root_password` is a drift row).
    installing.
 3. **The summary, with the JSON behind an expander.** Either 1 or 2 underneath.
 
+**Decided: option 3 over option 2.** The review page lists the choices and
+answers, with the manifest as it will be installed behind an expander:
+`InstallPlan::installed_manifest` writes the choices in (the same
+`write_into` `provision` uses on the staged manifest) and the engine's
+`survey::render` (`manifest` d59cfd7) fills in the answers. The password
+and `secret` answers are hidden. Hardware conditions are settled on the
+machine, so they still show as conditions.
+
 ### D9. Cancelling an install
 
 1. **No cancel once it starts.** The page says so before the button is
@@ -331,6 +357,10 @@ installer runs (`configure_root_password` is a drift row).
    cancel flag (`Ctx::with_cancel_flag` exists), stops at the next step and
    sends `failed`. The disk is left half-written, and the done page says so.
 
+**Decided, for now: option 1.** The review page says the install can't be
+stopped once it starts, and the installing page has no cancel. Option 3 can
+come later, since `Ctx::with_cancel_flag` exists.
+
 ### D10. Where the log goes
 
 1. **Kept on the target** (`/var/log/manifest-os/install.log`) on success.
@@ -338,6 +368,15 @@ installer runs (`configure_root_password` is a drift row).
 2. **Also copied to a writable USB stick** on failure, automatically. `main`
    did this (`writable_removable_mounts`).
 3. **Shown, with a copy button.** Nothing is written anywhere.
+
+**Decided: options 1 and 2.** `provision` keeps its own log
+(`manifest_os::log`: its stdout and stderr, and so the output of every
+command it runs, go through a pipe to the screen and to
+`/run/manifest-os/install.log`). When the install ends, either way, the log
+goes to `/var/log/manifest-install.log` on the target if it got that far,
+and into `logs/` on every writable USB stick, the boot stick included when
+it's FAT. Each copy is a `log_saved` event. The failed page says where the
+log went and has a button to save it to a stick plugged in afterwards.
 
 ### D11. How tests drive the GUI
 
@@ -545,9 +584,12 @@ Each step ends with the VM test passing and a commit.
    `provision` refuses a disk that fails the same check. Tested in the VM
    with NVMe, USB and virtio disks, one holding Windows and Ubuntu. Until the
    account page exists, Continue shows the plan so far.
-5. **The account page** (1.5). Decide D6 and D7 first.
-6. **Review, installing and done** (1.6 to 1.8). Decide D8, D9 and D10 first.
-   After this, the ISO installs from the GUI.
+5. **The account page** (1.5). Done, with D6 and D7 decided. The install
+   test checks the full name, the locked root, the time zone and the
+   keyboard layout on the installed system.
+6. **Review, installing and done** (1.6 to 1.8). Done, with D8, D9 and D10
+   decided. The ISO installs from the GUI: `provision` runs as a child
+   process with its events on fd 3 (D1).
 7. **The GUI install test** (1.10). Decide D11 first.
 8. **Storage options** (1.4, later), all needed before a release, in this
    order: filesystem choice; swap partition; root size and a separate

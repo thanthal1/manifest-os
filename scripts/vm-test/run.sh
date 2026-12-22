@@ -26,7 +26,8 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
     install -m600 /dev/null /root/plan.json
     cat > /root/plan.json <<EOF
 {"disk": "$disk", "manifest": "/root/vm-test.json",
- "account": {"username": "tester", "password": "test1234"}, "hostname": "vmtest"}
+ "account": {"username": "tester", "password": "test1234", "full_name": "Test User"}, "hostname": "vmtest",
+ "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF
     # Each log line gets the seconds since the install began, so a slow
     # spot in the log shows itself.

@@ -37,6 +37,9 @@ pub enum Event<'a> {
     /// brackets.
     Step { title: &'a str },
     /// The install finished. `reboot` is true when the machine reboots next.
+    /// The install log was copied to `path`: onto the installed system
+    /// (`target`), or a USB stick (`usb`).
+    LogSaved { path: &'a str, place: &'a str },
     Finished { reboot: bool },
     /// The install stopped. `message` is the error, as the log shows it.
     Failed { message: &'a str },

@@ -179,6 +179,10 @@ grep -q '^check hijack-finished=yes' <<<"$report" || problems+=("Bedrock's first
 grep -Eq '^check strata=.*\barch\b' <<<"$report" || problems+=("no arch stratum")
 grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
 grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
+grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")
+grep -q '^check root=L' <<<"$report" || problems+=("root isn't locked")
+grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time zone wasn't applied")
+grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard layout wasn't applied")
 if ((${#problems[@]})); then
     fail "$(IFS=';'; echo "${problems[*]}")"
 fi

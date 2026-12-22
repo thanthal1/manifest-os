@@ -623,6 +623,113 @@ fn os_release_name(text: &str) -> Option<String> {
     field("PRETTY_NAME").or_else(|| field("NAME"))
 }
 
+// ---------------------------------------------------------------------------
+// Saving to a USB stick
+// ---------------------------------------------------------------------------
+
+/// Copy `file` into a `logs/` folder on every writable USB stick (removable,
+/// with a filesystem a log can go on), never touching `target_disk`. The live
+/// medium counts when it's writable FAT (a stick written by Rufus or
+/// Ventoy). Each stick mounted here is synced and unmounted again, so it can
+/// be pulled out. Returns each copy as (the stick's partition, the path on
+/// it). Best-effort: a stick that won't mount is skipped.
+pub fn save_to_usb(file: &Path, name: &str, target_disk: &str) -> Vec<(String, String)> {
+    let mut saved = Vec::new();
+    let Ok(out) = Command::new("lsblk")
+        .args(["--json", "--list", "--paths", "--output", "PATH,PKNAME,TYPE,RM,TRAN,FSTYPE,MOUNTPOINTS"])
+        .output()
+    else {
+        return saved;
+    };
+    let tree: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let target = std::fs::canonicalize(target_disk).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| target_disk.to_string());
+    for (part, mountpoint) in usb_partitions(&tree, &target) {
+        let (dir, mounted_here) = match &mountpoint {
+            Some(m) if m == LIVE_MEDIUM_MOUNT => {
+                // Read-only while live; writable only if it's FAT.
+                let rw = Command::new("mount").args(["-o", "remount,rw", m]).output().is_ok_and(|o| o.status.success());
+                if !rw {
+                    continue;
+                }
+                (m.clone(), false)
+            }
+            Some(m) => (m.clone(), false),
+            None => {
+                let dir = format!("/run/manifest-os/usb-{}", part.trim_start_matches("/dev/").replace('/', "_"));
+                let _ = std::fs::create_dir_all(&dir);
+                if !Command::new("mount").args(["-o", "rw", &part, &dir]).output().is_ok_and(|o| o.status.success()) {
+                    let _ = std::fs::remove_dir(&dir);
+                    continue;
+                }
+                (dir, true)
+            }
+        };
+        let logs = Path::new(&dir).join("logs");
+        if std::fs::create_dir_all(&logs).is_ok() && std::fs::copy(file, logs.join(name)).is_ok() {
+            saved.push((part.clone(), format!("logs/{name}")));
+        }
+        let _ = Command::new("sync").output();
+        if mounted_here {
+            let _ = Command::new("umount").arg(&dir).output();
+            let _ = std::fs::remove_dir(&dir);
+        } else if mountpoint.as_deref() == Some(LIVE_MEDIUM_MOUNT) {
+            let _ = Command::new("mount").args(["-o", "remount,ro", &dir]).output();
+        }
+    }
+    saved
+}
+
+/// The partitions a log can be written to: on a removable or USB disk that
+/// isn't `target`, with a writable filesystem, and where they're mounted
+/// now. A stick mounted at a system path is left alone.
+fn usb_partitions(tree: &Value, target: &str) -> Vec<(String, Option<String>)> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let devices: Vec<&Value> = tree.get("blockdevices").and_then(Value::as_array).into_iter().flatten().collect();
+    let removable = |path: &str| {
+        devices.iter().any(|d| {
+            text(d, "path") == path
+                && (d.get("rm").and_then(Value::as_bool).unwrap_or(false) || text(d, "tran") == "usb")
+        })
+    };
+    // The disk the live system booted from: only its mounted medium may take
+    // a log (a FAT stick from Rufus or Ventoy), never the rest of the image,
+    // such as the EFI partition of a written ISO.
+    let live_disk: Option<String> = devices.iter().find_map(|p| {
+        let mounted_live = p
+            .get("mountpoints")
+            .and_then(Value::as_array)
+            .is_some_and(|m| m.iter().any(|m| m.as_str() == Some(LIVE_MEDIUM_MOUNT)));
+        mounted_live.then(|| text(p, "pkname"))
+    });
+    let mut out = Vec::new();
+    for p in &devices {
+        let disk = text(p, "pkname");
+        if text(p, "type") != "part" || disk == target || !removable(&disk) {
+            continue;
+        }
+        if !matches!(text(p, "fstype").as_str(), "vfat" | "exfat" | "ext4" | "ext3" | "ext2" | "ntfs" | "f2fs") {
+            continue;
+        }
+        let mounts: Vec<String> = p
+            .get("mountpoints")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let mountpoint = mounts.into_iter().next();
+        if live_disk.as_deref() == Some(disk.as_str()) && mountpoint.as_deref() != Some(LIVE_MEDIUM_MOUNT) {
+            continue;
+        }
+        if let Some(m) = &mountpoint {
+            let system = m == "/" || m.starts_with("/mnt") || m.starts_with("/boot") || m.starts_with("/usr") || m.starts_with("/var");
+            if system || (m.starts_with("/run/archiso") && m != LIVE_MEDIUM_MOUNT) {
+                continue;
+            }
+        }
+        out.push((text(p, "path"), mountpoint));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,5 +844,26 @@ mod tests {
         assert_eq!(os_release_name("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04 LTS\"\n").as_deref(), Some("Ubuntu 24.04 LTS"));
         assert_eq!(os_release_name("NAME=Arch\n").as_deref(), Some("Arch"));
         assert_eq!(os_release_name("ID=x\n"), None);
+    }
+
+    #[test]
+    fn logs_go_to_usb_sticks_and_never_the_target() {
+        let tree = serde_json::json!({"blockdevices": [
+            {"path": "/dev/sda", "pkname": null, "type": "disk", "rm": true, "tran": "usb", "fstype": null, "mountpoints": [null]},
+            {"path": "/dev/sda1", "pkname": "/dev/sda", "type": "part", "fstype": "vfat", "mountpoints": ["/run/archiso/bootmnt"]},
+            {"path": "/dev/sda2", "pkname": "/dev/sda", "type": "part", "fstype": "vfat", "mountpoints": [null]},
+            {"path": "/dev/sdb", "pkname": null, "type": "disk", "rm": false, "tran": "usb", "fstype": null, "mountpoints": [null]},
+            {"path": "/dev/sdb1", "pkname": "/dev/sdb", "type": "part", "fstype": "exfat", "mountpoints": [null]},
+            {"path": "/dev/sdb2", "pkname": "/dev/sdb", "type": "part", "fstype": "iso9660", "mountpoints": [null]},
+            {"path": "/dev/sdc", "pkname": null, "type": "disk", "rm": true, "tran": "usb", "fstype": null, "mountpoints": [null]},
+            {"path": "/dev/sdc1", "pkname": "/dev/sdc", "type": "part", "fstype": "ext4", "mountpoints": [null]},
+            {"path": "/dev/nvme0n1", "pkname": null, "type": "disk", "rm": false, "tran": "nvme", "fstype": null, "mountpoints": [null]},
+            {"path": "/dev/nvme0n1p1", "pkname": "/dev/nvme0n1", "type": "part", "fstype": "ext4", "mountpoints": [null]}
+        ]});
+        let parts = usb_partitions(&tree, "/dev/sdc");
+        assert_eq!(parts, vec![
+            ("/dev/sda1".to_string(), Some("/run/archiso/bootmnt".to_string())),
+            ("/dev/sdb1".to_string(), None),
+        ]);
     }
 }

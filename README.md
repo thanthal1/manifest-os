@@ -94,18 +94,23 @@ scripts/vm-test.sh --bios       # legacy BIOS
    [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).
 3. **Disk features, one per step**: alongside Windows, LUKS, LVM, RAID1, swap
    options. These rightly belong here.
-4. **Front-ends**: the GTK installer (`manifest-gui`) has started. The live ISO
-   opens it on the first console. It has the welcome page, the network page
-   (shown only when offline; it joins Wi-Fi through iwd), the bundled
-   setups, as the engine describes them, and the setup's questions, in
-   sections, each asked only when earlier answers match, and the disk
-   (the whole disk, erased; it names what will be lost). Next come the
-   account, review and progress pages, which write a plan and run
-   `provision`, then the TUI. `main`'s pages are a reference
-   (`git show main:src/bin/manifest-gui/main.rs`), not a port: they ran the
-   install in-process. `scripts/vm-screenshot.sh` boots the ISO and
-   screenshots the installer, pressing keys, clicking, typing and running
-   commands inside the VM in between.
+4. **Front-ends**: the GTK installer (`manifest-gui`) installs from start to
+   finish. The live ISO opens it on the first console. It has the welcome
+   page, the network page (shown only when offline; it joins Wi-Fi through
+   iwd), the bundled setups, as the engine describes them, the setup's
+   questions (in sections, each asked only when earlier answers match, with
+   the time zone, language and keyboard layout), the disk (the whole disk,
+   erased; it names what will be lost), the account (root is locked; the
+   account has sudo), and a review that shows the manifest as it will be
+   installed. Then it runs `provision` and follows its progress events to
+   a done or failed page. The install log is kept on the installed system
+   and copied to any writable USB stick. Next come storage options (LUKS,
+   filesystems, swap; see the plan) and the TUI. `main`'s pages are a
+   reference (`git show main:src/bin/manifest-gui/main.rs`), not a port:
+   they ran the install in-process. `scripts/vm-screenshot.sh` boots the
+   ISO and screenshots the installer, pressing keys, clicking, typing and
+   running commands inside the VM in between; with `--keep` the VM stays
+   up for more with `--send`.
 5. **System Snapshots, packaging, the marketplace.**
 
 The next stretch of work, page by page, with the architecture decisions still

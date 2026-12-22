@@ -73,12 +73,12 @@ the installer only writing the field into the staged manifest:
 
 | Step | Should become |
 |---|---|
-| `create_account`, `create_extra_users`, `configure_root_password` | `users` (passwords included), filled in by the installer. `personalize_manifest` already renames the primary user. |
+| `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
 | `install_nvidia_driver`, `install_printing` | `packages` + `services`, or a `detect`/`conditional` rule for NVIDIA |
 | `configure_autologin` | a `login` field |
 | `run_post_install_script` | `post_install` |
 | `brand_system` (os-release, logo, fastfetch config) | `files` in a Manifest OS base manifest |
-| `enable_emergency_recovery` | `files` / `snippets` |
+| `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
 | `stage_desktop_app`, `configure_updates` | packages from the Manifest OS repo, declared through `repos` |
 | `enable_dual_boot` (os-prober) | a `boot` option |
@@ -93,9 +93,10 @@ not worked around here.
 
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
-| **The primary user.** Manifests hardcode their user's name in `files` paths and owners (`/home/alice/…`, `alice:alice`). | The installer renames the user by rewriting those paths (`repoint_home` in `src/installer.rs`). | A way for a manifest to say "the primary user" and "their home", so a user can be renamed with one field. |
+| **The primary user.** Manifests hardcode their user's name in `files` paths and owners (`/home/alice/…`, `alice:alice`). | The installer renames the user by rewriting those paths (`repoint_home` in `src/plan.rs`). | A way for a manifest to say "the primary user" and "their home", so a user can be renamed with one field. |
 | **Bedrock's own settings.** `/bedrock/etc/bedrock.conf` (the boot-time init menu and its timeout, the default init, and more) is part of what the installed system is. | Installed systems keep Bedrock's shipped defaults, including the init menu on every boot (the VM test shows it waiting out its timeout). The engine runs before the hijack, so the file doesn't exist yet when it runs. | A `bedrock` block the engine applies on a Bedrock system, and a way to apply it after the hijack (on first boot, or a `manifest sync`). |
 | **Strata on Bedrock.** The engine's `strata` block builds its own chroots under `/strata`. | A manifest with `strata` on a Bedrock install gets the engine's chroots beside Bedrock's strata. | A Bedrock backend for `strata` that uses `brl fetch` and Bedrock's strata. |
+| **A fallback EFI loader.** The engine installs GRUB only as `EFI/ManifestOS/grubx64.efi`. | A disk moved to another computer, or firmware that lost its settings, doesn't boot it (seen by booting a finished install with blank firmware settings). | Also install to `EFI/BOOT/BOOTX64.EFI` when nothing else has claimed it, so another system's fallback on a shared EFI partition is never overwritten. |
 | **Secrets in the manifest.** The account password travels inside the staged manifest. | The staged manifest is `root:installer 0640` during the install and the password is blanked afterwards. | A user `password` that can come from a survey `secret` (kept only in the answers file, which is deleted). |
 
 ## Repo layout

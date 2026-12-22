@@ -59,7 +59,11 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         if ctx.dry_run { "  [dry-run: nothing will be executed]" } else { "" }
     );
     let result = run(plan, uefi, ctx);
-    save_install_log(ctx);
+    // Into the log before it's saved, so a copy on a USB stick says why.
+    if let Err(e) = &result {
+        println!("\n✗ The install failed: {e:#}");
+    }
+    save_install_log(&plan.disk, ctx);
     result
 }
 
@@ -448,7 +452,7 @@ fn write_choices(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     step("Writing your choices into the manifest");
     if ctx.dry_run {
         if let Some(a) = &plan.account {
-            println!("  · would make `{}` the manifest's primary user, with sudo", sanitize_username(&a.username));
+            println!("  · would make `{}` the manifest's primary user, with sudo", crate::plan::username_from(&a.username));
         }
         if let Some(h) = &plan.hostname {
             println!("  · would set system.hostname = {h}");
@@ -458,86 +462,12 @@ fn write_choices(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     }
     let raw = std::fs::read_to_string(STAGED).with_context(|| format!("reading {STAGED}"))?;
     let mut doc: serde_json::Value = serde_json::from_str(&raw).context("the staged manifest is not JSON")?;
-    let obj = doc.as_object_mut().context("the staged manifest is not a JSON object")?;
-
-    if !obj.contains_key("boot") {
-        obj.insert("boot".into(), serde_json::json!({ "loader": "grub" }));
-        println!("  · no bootloader declared: added GRUB");
+    for note in plan.write_into(&mut doc)? {
+        println!("  · {note}");
     }
-
-    if let Some(acct) = &plan.account {
-        let name = sanitize_username(&acct.username);
-        if name.is_empty() {
-            bail!("`{}` isn't a usable username", acct.username);
-        }
-        let users = obj.entry("users").or_insert_with(|| serde_json::json!([]));
-        let list = users.as_array_mut().context("`users` in the manifest is not a list")?;
-        let old = list.first().and_then(|u| u.get("name")).and_then(|n| n.as_str()).map(str::to_string);
-        if list.is_empty() {
-            list.push(serde_json::json!({ "name": name }));
-        }
-        let primary = list[0].as_object_mut().context("the manifest's first user is not an object")?;
-        primary.insert("name".into(), name.clone().into());
-        primary.insert("password".into(), acct.password.clone().into());
-        primary.insert("sudo".into(), true.into());
-        let groups = primary.entry("groups").or_insert_with(|| serde_json::json!([]));
-        if let Some(g) = groups.as_array_mut() {
-            if !g.iter().any(|v| v == "wheel") {
-                g.push("wheel".into());
-            }
-        }
-        match old {
-            Some(old) if old != name => {
-                repoint_home(obj, &old, &name);
-                println!("  · the manifest's user `{old}` is now `{name}`, so your account gets its setup");
-            }
-            _ => println!("  · `{name}` is the primary user, with sudo"),
-        }
-    }
-
-    if let Some(host) = plan.hostname.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
-        let system = obj.entry("system").or_insert_with(|| serde_json::json!({}));
-        if let Some(sys) = system.as_object_mut() {
-            sys.insert("hostname".into(), host.into());
-            println!("  · hostname: {host}");
-        }
-    }
-
     let out = serde_json::to_string_pretty(&doc)?;
     std::fs::write(STAGED, out).with_context(|| format!("writing {STAGED}"))?;
     Ok(())
-}
-
-/// Manifests name their primary user's home in file paths and owners
-/// (`/home/alice/…`, `alice:alice`), so renaming the user means rewriting them.
-/// Engine gap: a manifest should be able to refer to "the primary user"
-/// instead (see HANDOFF.md, "Engine gaps found by the rewrite").
-fn repoint_home(obj: &mut serde_json::Map<String, serde_json::Value>, old: &str, new: &str) {
-    let Some(files) = obj.get_mut("files").and_then(|f| f.as_array_mut()) else {
-        return;
-    };
-    let (old_home, new_home) = (format!("/home/{old}/"), format!("/home/{new}/"));
-    let old_owner = format!("{old}:{old}");
-    for f in files.iter_mut().filter_map(|f| f.as_object_mut()) {
-        if let Some(rest) = f.get("path").and_then(|p| p.as_str()).and_then(|p| p.strip_prefix(&old_home)) {
-            let path = format!("{new_home}{rest}");
-            f.insert("path".into(), path.into());
-        }
-        if f.get("owner").and_then(|o| o.as_str()) == Some(old_owner.as_str()) {
-            f.insert("owner".into(), format!("{new}:{new}").into());
-        }
-    }
-}
-
-/// Lowercase, keep `[a-z0-9_-]`, and don't start with a digit or dash.
-fn sanitize_username(raw: &str) -> String {
-    let s: String = raw
-        .trim()
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
 }
 
 /// Survey answers for the manifest's `{{id}}` tokens, readable only by root and
@@ -630,15 +560,32 @@ fn finalize_boot(uefi: bool, ctx: &Ctx) {
     );
 }
 
-/// Copy the live install log (if the launcher captured one) onto the installed
-/// system. Best-effort.
-fn save_install_log(ctx: &Ctx) {
-    let src = "/tmp/manifest-install.log";
-    if ctx.dry_run || !Path::new(src).exists() || !Path::new("/mnt/var/log").exists() {
+/// Copy the install log onto the installed system, if it got that far, and
+/// onto every writable USB stick (docs/installer-plan.md, D10). Best-effort.
+fn save_install_log(target_disk: &str, ctx: &Ctx) {
+    let src = Path::new(crate::log::LOG);
+    if ctx.dry_run || !src.exists() {
         return;
     }
-    if std::fs::copy(src, "/mnt/var/log/manifest-install.log").is_ok() {
-        println!("  · install log saved to /var/log/manifest-install.log");
+    crate::log::settle();
+    if Path::new("/mnt/var/log").is_dir() {
+        let dest = "/mnt/var/log/manifest-install.log";
+        if std::fs::copy(src, dest).is_ok() {
+            println!("  · the install log is on the installed system: /var/log/manifest-install.log");
+            events::emit(&events::Event::LogSaved { path: "/var/log/manifest-install.log", place: "target" });
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let saved = crate::live::save_to_usb(src, &format!("manifest-install-{stamp}.log"), target_disk);
+    if saved.is_empty() {
+        println!("  · no writable USB stick to save a copy of the log on");
+    }
+    for (device, path) in &saved {
+        println!("  · a copy of the log is on the USB stick {device}: {path}");
+        events::emit(&events::Event::LogSaved { path, place: "usb" });
     }
 }
 
@@ -670,26 +617,6 @@ mod tests {
         assert_eq!(part_path("/dev/sda", 2), "/dev/sda2");
     }
 
-    #[test]
-    fn usernames_are_made_safe() {
-        assert_eq!(sanitize_username("  Ada Lovelace "), "adalovelace");
-        assert_eq!(sanitize_username("9-bob"), "bob");
-        assert_eq!(sanitize_username("!!!"), "");
-    }
-
-    #[test]
-    fn renaming_the_user_repoints_their_files() {
-        let mut doc = serde_json::json!({
-            "files": [
-                { "path": "/home/alice/.config/x", "owner": "alice:alice" },
-                { "path": "/etc/y", "owner": "root:root" }
-            ]
-        });
-        repoint_home(doc.as_object_mut().unwrap(), "alice", "ada");
-        assert_eq!(doc["files"][0]["path"], "/home/ada/.config/x");
-        assert_eq!(doc["files"][0]["owner"], "ada:ada");
-        assert_eq!(doc["files"][1]["path"], "/etc/y");
-    }
 
     #[test]
     fn cache_dirs_replace_the_old_ones_in_order() {

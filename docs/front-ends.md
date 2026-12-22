@@ -76,7 +76,7 @@ error, so a typo fails loudly instead of being ignored.
 {
   "disk": "/dev/nvme0n1",
   "manifest": "sway-pro",
-  "account": { "username": "ada", "password": "…" },
+  "account": { "username": "ada", "password": "…", "full_name": "Ada Lovelace" },
   "hostname": "ada-laptop",
   "answers": { "timezone": "Europe/Dublin", "autologin": true, "port": 8080 }
 }
@@ -86,9 +86,9 @@ error, so a typo fails loudly instead of being ignored.
 |---|---|
 | `disk` | The whole disk to **erase**. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
-| `account` | The person's account. It becomes the manifest's first user, with sudo. |
+| `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |
 | `hostname` | Overrides the manifest's `system.hostname`. |
-| `answers` | Answers to the manifest's survey questions, by question id. Values keep their JSON type: `true`, `8080`, `["a", "b"]`. |
+| `answers` | Answers to the manifest's survey questions, by question id. Values keep their JSON type: `true`, `8080`, `["a", "b"]`. This includes the questions every install asks (`system.timezone`, `system.locale`, `system.keyboard`), which `manifest describe` lists with the rest. |
 
 Everything in a plan except `disk` ends up as fields in the manifest the engine
 applies. That's the build philosophy: the installer owns the disk, and the
@@ -131,6 +131,7 @@ events is how long a stage took.
 | `started` | First, once. | `disk`, `manifest`, `firmware` (`uefi` or `bios`), `dry_run`, and `stages`: every stage title, in order. |
 | `stage` | A stage begins. | `index` (from 1), `total`, `title`. |
 | `step` | A step begins inside the current stage. | `title`: the same text the log shows in brackets. |
+| `log_saved` | Near the end, once per copy of the install log. | `path`, and `place`: `target` (on the installed system, at that path) or `usb` (on a USB stick, at that path from its top). Show where the log went, especially after a failure. |
 | `finished` | Last, on success. | `reboot`: whether the machine reboots next. |
 | `failed` | Last, on failure. | `message`: the error, as the log shows it. |
 
@@ -145,3 +146,11 @@ message on stderr.
 
 Events are best-effort: if the front-end stops reading, the install carries
 on.
+
+`provision` keeps its own log, everything it and the commands it runs print,
+in `/run/manifest-os/install.log` (mode 0600) while it runs. When the install
+ends, either way, it copies the log to `/var/log/manifest-install.log` on the
+installed system (if it got that far) and into a `logs/` folder on every
+writable USB stick, including the one it booted from when that one is FAT.
+It never writes to the disk it installs to other than that, and unmounts any
+stick it mounted, so the stick can be pulled out.
