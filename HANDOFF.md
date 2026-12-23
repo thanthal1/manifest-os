@@ -112,7 +112,14 @@ not worked around here.
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
 | **Dotfiles go to whoever runs the engine.** `dotfiles` are cloned and placed in the home of the account running it. | On a disk install that's the temporary `installer` account, so the person never gets them. No bundled setup uses `dotfiles`. | Place them in the main user's home and as that user, as `files` and `snippets` do. |
-| **Strata on Bedrock.** The engine's `strata` block builds its own chroots under `/strata`. | A manifest with `strata` on a Bedrock install gets the engine's chroots beside Bedrock's strata. | A Bedrock backend for `strata` that uses `brl fetch` and Bedrock's strata. |
+| **No desktop, no network.** NetworkManager comes with a `desktop`; nothing else in a manifest turns networking on by default. | A setup without a desktop, like the VM test's, installs a system that isn't online, and says nothing about it. A stratum that `brl fetch` gets can't arrive on its first boot. | Networking as part of the engine's standard for an installed system, with a way to say no, or at least a warning. |
+
+### Found in Bedrock Linux, not sent upstream yet
+
+| In 0.7.31 | What the engine does meanwhile |
+|---|---|
+| `brl remove --disable` is documented but refused: the option list in `brl-remove` leaves it out. `-d` works. | Uses `-d`. |
+| `brl fetch` checks checksums against an index it never verifies, and Debian's comes over HTTP. | Builds what it can itself, with signatures checked, and warns before a fetch. |
 
 ## Repo layout
 
@@ -193,7 +200,9 @@ Full design: [`docs/strata-design.md`](https://github.com/thanthal1/manifest/blo
   apps launch one-click passwordless (scoped sudoers). **Command-not-found**:
   typing `apt`/`dnf`/`apk` (or `paru`, or `waydroid`) offers to set it up. And
   **open-to-install**: double-click a `.deb`/`.rpm` → `strata-install` puts it in
-  the matching stratum.
+  the matching stratum. **On Bedrock Linux** the same block makes real Bedrock
+  strata instead, with no shims (the engine's `src/brl.rs`). A package can name
+  its distro (`debian:cowsay`), which makes the stratum when none is declared.
 - **Android** (`android` block / `manifest android`): Android apps via **Waydroid**
   (a container on the host kernel, not a VM). **Lazy lifecycle** — nothing runs at
   boot; `waydroid-launch` brings it up on first app launch and a `waydroid-idle`

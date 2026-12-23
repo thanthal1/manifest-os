@@ -191,6 +191,12 @@ while IFS= read -r -d '' f; do
 done < <(find "$profile/airootfs/etc/systemd/system" -type f -print0)
 echo "repaired systemd enablement symlinks"
 
+# The same checkout does it to these three. As a text file, resolv.conf leaves
+# everything that isn't Arch without DNS: Arch's own programs ask systemd.
+for f in etc/localtime etc/resolv.conf etc/systemd/system-generators/systemd-gpt-auto-generator; do
+    [[ -L $profile/airootfs/$f ]] || ln -sfn "$(cat "$profile/airootfs/$f")" "$profile/airootfs/$f"
+done
+
 # Clean the work dir. CRITICAL: unmount anything mkarchiso left mounted under a
 # previous run first — otherwise `rm -rf` silently leaves a stale `airootfs.sfs`
 # behind, mkarchiso reuses it, and the ISO ships an OLD binary while everything

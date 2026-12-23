@@ -455,13 +455,30 @@ with it, which only root can read.
 
 ### 2.4 Strata on Bedrock
 
-The engine's `strata` block builds its own chroots under `/strata`, next to
-Bedrock's own strata.
+Done, in the engine (`src/brl.rs` there): on Bedrock Linux the `strata` block
+makes Bedrock's own strata, equal to the `arch` one.
 
-1. **The engine detects Bedrock** and uses `brl fetch`, so the same `strata`
-   block works on both.
-2. **A separate field** (`bedrock.strata`), used only on Bedrock.
-3. **Both backends, chosen per stratum.**
+1. While the manifest is applied, the engine builds each distro with that
+   distro's own tool, signatures checked, in `/var/lib/manifest-os/strata`. The
+   installer says a conversion is coming with `--before-bedrock`.
+2. On the first boot `manifest-strata.service` hands them to `brl import`, which
+   takes about 10 seconds for Debian and needs no network, and removes itself.
+3. On a running system both happen at once: `manifest strata add debian`.
+
+`brl fetch` was the plan. It believes any package the mirror sends (Debian's
+comes over plain HTTP), so it's only used, with a warning, for distros the engine
+can't build: Arch, CentOS, Devuan, Gentoo, openSUSE and Void. Those need the
+network on the first boot, and are tried again on the next one if it fails.
+
+**A package can name its distro** (`src/placement.rs` there): `"debian:cowsay"`
+in any package list comes from the stratum of that name, or else the first one
+of that distro, or else one the engine makes with defaults. Without a prefix, or
+with `arch:`, it's the host's. The lookup before the disk is erased covers
+Debian, Ubuntu, Fedora and Alpine too, in their own package lists.
+
+**Still leaning on Arch:** a name without a prefix is Arch's, the first stratum
+is always Arch, and it provides the kernel, init and desktop. Next would be
+choosing the first distro.
 
 ---
 

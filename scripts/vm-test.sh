@@ -10,11 +10,13 @@
 #      computer: the fallback loader has to start it
 #   5. print PASS or FAIL
 #
-#   scripts/vm-test.sh [--bios] [--no-build] [--manifest FILE] [--storage JSON]
+#   scripts/vm-test.sh [--bios] [--no-build | --no-iso] [--manifest FILE] [--storage JSON]
 #                      [--engine DIR] [--fresh] [--keep]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
+#   --no-iso        reuse it with freshly built programs put on it, which is much
+#                   quicker when nothing else on the ISO changed
 #   --manifest FILE install FILE, such as a bundled setup, with the test
 #                   manifest's checks added to it
 #   --storage JSON  lay the disk out like this: the plan's `storage`
@@ -35,7 +37,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 here="$repo/scripts/vm-test"
 firmware=uefi
-build=1
+build=1 iso=1
 manifest="$here/manifest.json"
 keep=0
 storage='{}'
@@ -45,12 +47,13 @@ while (($#)); do
     case "$1" in
         --bios) firmware=bios ;;
         --no-build) build=0 ;;
+        --no-iso) iso=0 ;;
         --manifest) manifest="$(realpath "$2")"; shift ;;
         --storage) storage="$2"; shift ;;
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -78,13 +81,19 @@ if ((build)); then
         cp "$repo/Cargo.lock" "$out/Cargo.lock"
         trap 'cp "$out/Cargo.lock" "$repo/Cargo.lock"' EXIT
     fi
-    (cd "$repo" && cargo build --release --features gui "${use[@]}" -p manifest-os -p manifest)
+    # What only goes to the VM is built the quick way, too.
+    ((iso)) && how=(--release --features gui) || how=()
+    (cd "$repo" && cargo build "${how[@]}" "${use[@]}" -p manifest-os -p manifest)
     if [[ -n $engine ]]; then
         cp "$out/Cargo.lock" "$repo/Cargo.lock"
         trap - EXIT
     fi
-    step "Building the ISO"
-    sudo "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
+    if ((iso)); then
+        step "Building the ISO"
+        sudo QUICK_ISO=1 "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
+    else
+        cp "$repo"/target/debug/{manifest,manifest-os} "$out/http/" # run.sh takes them
+    fi
 fi
 iso="$(ls -t "$repo"/iso/out/*.iso 2>/dev/null | head -n1 || true)"
 [[ -f $iso ]] || fail "no ISO in iso/out/ (run without --no-build)"
@@ -264,6 +273,7 @@ problems=()
 grep -q '^check bedrock=yes' <<<"$report" || problems+=("not Bedrock")
 grep -q '^check hijack-finished=yes' <<<"$report" || problems+=("Bedrock's first-boot conversion didn't finish")
 grep -Eq '^check strata=.*\barch\b' <<<"$report" || problems+=("no arch stratum")
+grep -q '^check from-alpine=1 alpine 0 inactive$' <<<"$report" || problems+=("the package from Alpine didn't arrive")
 grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
 grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
 grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")

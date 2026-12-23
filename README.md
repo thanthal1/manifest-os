@@ -11,7 +11,9 @@ Manifest OS is a metadistribution built on [`manifest`](https://github.com/thant
 manifest and the installer builds the system it describes. On this branch the
 result is Bedrock Linux: the installer bootstraps Arch, lets the engine apply
 the manifest, then converts the finished system into Bedrock, with the Arch
-install as its first stratum. Other distros' strata can sit beside it.
+install as its first stratum. A manifest's `strata` (Debian, Fedora, Alpine, …)
+join it as equals on the first boot, and so does the distro of any package
+written like `debian:cowsay`.
 
 ```bash
 manifest-os provision ./my-setup.json --disk /dev/sda --user ada --password …
@@ -88,6 +90,7 @@ to under 30 seconds, and it spares the mirrors.
 scripts/cache-packages.py       # once, on a good network: fetch what every setup installs
 scripts/vm-test.sh              # build everything, test on UEFI
 scripts/vm-test.sh --no-build   # reuse the last ISO
+scripts/vm-test.sh --no-iso     # the last ISO, with the programs built afresh
 scripts/vm-test.sh --bios       # legacy BIOS
 scripts/vm-test.sh --storage '{"passphrase":"unlock this disk","swap_gb":2}'
 scripts/vm-test.sh --engine ../manifest   # try an engine change before pushing it

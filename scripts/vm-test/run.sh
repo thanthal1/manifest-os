@@ -14,6 +14,13 @@ base="${url%/*}"
 # pacman-init (the live keyring) and the network may still be starting.
 systemctl is-system-running --wait >/dev/null 2>&1 || true
 
+# Programs newer than the ISO's, from vm-test.sh --no-iso.
+for name in manifest manifest-os; do
+    if curl -fsS --retry 5 --retry-connrefused "$base/$name" -o "/tmp/$name" 2>/dev/null; then
+        install -m755 "/tmp/$name" "/usr/local/bin/$name" && echo "using a newer $name than the ISO's"
+    fi
+done
+
 # Packages kept from earlier tests, unless vm-test.sh ran with --fresh. The
 # installer copies what's in this folder into the new system's cache. The
 # host's folder is mounted over it, since the live system's own is in memory.

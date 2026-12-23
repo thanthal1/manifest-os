@@ -444,8 +444,8 @@ fn run_manifest(answers: Option<&str>, ctx: &Ctx) -> Result<()> {
         );
     }
     let args = match answers {
-        Some(a) => format!("install {STAGED} --answers {a}"),
-        None => format!("install {STAGED}"),
+        Some(a) => format!("install {STAGED} --before-bedrock --answers {a}"),
+        None => format!("install {STAGED} --before-bedrock"),
     };
     // No terminal to ask on: [`prepare_manifest`] made sure nothing is left to ask.
     ctx.shell(&format!("arch-chroot /mnt runuser -l installer -c 'manifest {args}' </dev/null"), true)
