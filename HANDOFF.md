@@ -98,7 +98,8 @@ the installer only writing the field into the staged manifest:
 | `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
-| `stage_desktop_app`, `configure_updates` | packages from the Manifest OS repo, declared through `repos` |
+| `configure_updates` | Done on `bedrock`, up to publishing: the engine is a package of its own, and `repos.custom` names the repository. See [Updates](#updates). |
+| `stage_desktop_app` | a package from the Manifest OS repo, when System Snapshots is ported |
 | `enable_dual_boot` (os-prober) | a `boot` option |
 
 When you touch one of these, move it into the engine instead of extending it here.
@@ -113,6 +114,33 @@ not worked around here.
 |---|---|---|
 | **Dotfiles go to whoever runs the engine.** `dotfiles` are cloned and placed in the home of the account running it. | On a disk install that's the temporary `installer` account, so the person never gets them. No bundled setup uses `dotfiles`. | Place them in the main user's home and as that user, as `files` and `snippets` do. |
 | **The installer's Wi-Fi stays behind.** The network joined on the live system isn't on the installed one. | After the reboot the person joins it again and retypes the password; without a desktop, on the command line. | A way for a manifest to name a Wi-Fi network, with its password kept out of the recorded manifest. |
+
+### Updates
+
+`manifest update` updates everything: Arch and the AUR, each stratum, Bedrock
+Linux, Flatpak and Android. One that fails doesn't stop the others. Tested in a
+VM: a kernel update and the restart after it, a mirror that's down, and a
+package signed by somebody else, which is refused.
+
+The engine is updated the same way, because it's a pacman package, `manifest`.
+The ISO carries one, built from the commit in `Cargo.lock`, and the installer
+installs that with pacman. Never put a loose copy in `/usr/local/bin`: it goes
+before the package's and never changes again.
+
+**Not published yet.** Until it is, an installed system updates everything
+except the engine. What's left:
+
+1. A signing key. `main`'s (`770823575E30BC11FC390790A61B8164C861A598`) is only
+   on the computer that made it. Use that one, or make another.
+2. In `manifest`: `packaging/build.sh DIR`, then `packaging/repo.sh KEY DIR`.
+3. Upload `DIR` to a release there with a fixed tag, `repo`, so the address
+   stays the same. Not to `manifest-os`'s release: that one still serves
+   `main`'s packages to the systems that have them.
+4. In `assets/base.json`, not before that release exists, or every install
+   fails: `"packages": ["manifest"]`, and under `repos.custom` the name
+   `manifest`, the server
+   `https://github.com/thanthal1/manifest/releases/download/repo` and the
+   public key.
 
 ### Found in Bedrock Linux, not sent upstream yet
 

@@ -21,6 +21,11 @@ for name in manifest manifest-os; do
     fi
 done
 
+if package="$(curl -fsS "$base/engine-package" 2>/dev/null)"; then
+    rm -rf /usr/share/manifest-os/engine
+    curl -fsS --create-dirs -o "/usr/share/manifest-os/engine/$package" "$base/$package"
+fi
+
 # Packages kept from earlier tests, unless vm-test.sh ran with --fresh. The
 # installer copies what's in this folder into the new system's cache. The
 # host's folder is mounted over it, since the live system's own is in memory.

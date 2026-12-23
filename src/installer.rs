@@ -105,7 +105,7 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     // 4. The manifest.
     stage(4);
     create_bootstrap_user(ctx)?;
-    stage_binary(ctx)?;
+    install_engine(ctx)?;
     let applied = stage_manifest(&manifest, &plan.answers, ctx).and_then(|answers| run_manifest(answers, ctx));
     // Whatever happened: the password goes, and so does the passwordless sudo.
     unstage_manifest(ctx);
@@ -314,7 +314,7 @@ echo "  · enabled ${size_mb}M compressed zram swap"
 /// A minimal Arch for the engine to run in. `mkinitcpio` is named so pacstrap
 /// doesn't prompt between `initramfs` providers; the engine downloads with
 /// `curl`.
-pub const BASE_PACKAGES: [&str; 6] = ["base", "linux", "linux-firmware", "mkinitcpio", "sudo", "curl"];
+pub const BASE_PACKAGES: [&str; 7] = ["base", "linux", "linux-firmware", "mkinitcpio", "sudo", "curl", "git"];
 
 /// Where the live ISO keeps the package files of [`BASE_PACKAGES`], the disk
 /// tools ([`crate::storage::ALL_PACKAGES`]) and their dependencies (iso/build.sh puts them there). Only pacstrap reads them: the
@@ -421,15 +421,28 @@ fn unstage_manifest(ctx: &Ctx) {
     }
 }
 
-/// Copy the `manifest` engine binary, which sits next to `manifest-os` on the
-/// ISO, into the new root.
-fn stage_binary(ctx: &Ctx) -> Result<()> {
-    let exe = std::env::current_exe().context("locating the manifest-os binary")?;
-    let engine = exe.with_file_name("manifest");
-    if !ctx.dry_run && !engine.exists() {
-        bail!("the `manifest` engine binary isn't next to {} (build with `-p manifest`)", exe.display());
-    }
-    ctx.sudo("install", &["-Dm755", &engine.to_string_lossy(), "/mnt/usr/local/bin/manifest"])
+/// Where the live ISO keeps the engine as a pacman package (iso/build.sh puts
+/// it there).
+const ENGINE_PACKAGE: &str = "/usr/share/manifest-os/engine";
+
+/// Install the engine into the new root, as the package it's updated as later.
+/// Never as a loose file: one in /usr/local/bin would go before every update.
+fn install_engine(ctx: &Ctx) -> Result<()> {
+    step("Installing the manifest engine");
+    let package = std::fs::read_dir(ENGINE_PACKAGE)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("manifest-") && n.ends_with(".pkg.tar.zst"));
+    let package = match package {
+        Some(p) => p,
+        None if ctx.dry_run => "manifest.pkg.tar.zst".into(),
+        None => bail!("this live system has no engine package in {ENGINE_PACKAGE}"),
+    };
+    // The cache keeps it, so there's a version to go back to after an update.
+    ctx.sudo("install", &["-Dm644", "-t", "/mnt/var/cache/pacman/pkg", &format!("{ENGINE_PACKAGE}/{package}")])?;
+    ctx.sudo("arch-chroot", &["/mnt", "pacman", "-U", "--noconfirm", &format!("/var/cache/pacman/pkg/{package}")])
 }
 
 /// Run `manifest install` inside the new root as the installer account.

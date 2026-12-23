@@ -59,7 +59,7 @@ fi
 echo "iso_label: $iso_label (${#iso_label}/11 chars — survives a FAT32 extraction)"
 
 # Bake the freshly-built binaries into the live filesystem: the `manifest`
-# engine (the installer copies it into every new system and runs it there) and
+# engine and
 # `manifest-os`, the installer's own command line.
 for name in manifest manifest-os; do
     bin="$target/release/$name"
@@ -71,6 +71,14 @@ for name in manifest manifest-os; do
     install -Dm755 "$bin" "$profile/airootfs/usr/local/bin/$name"
     echo "baked in: $bin"
 done
+
+# The same engine as a package, for the systems this ISO installs: pacman has
+# it from the start there, so it's updated like everything else. The version is
+# the commit's that the program was built from.
+rev="$(sed -n 's|^source = "git+https://github.com/thanthal1/manifest?[^#]*#\(.*\)"|\1|p' "$repo/Cargo.lock" | head -n1)"
+rm -rf "$profile/airootfs/usr/share/manifest-os/engine"
+MANIFEST_REV="${rev:-HEAD}" "$engine/packaging/build.sh" --binary "$profile/airootfs/usr/local/bin/manifest" \
+    "$profile/airootfs/usr/share/manifest-os/engine"
 
 # Bake in the graphical installer (built with --features gui). Without it the
 # ISO still works: the first console falls back to the welcome shell.

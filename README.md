@@ -116,9 +116,10 @@ a sandbox with made-up disks, and checks that `provision` accepts the plan.
 **Next, in order:**
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
-   Bedrock's boot menu setting, compressed swap, clock sync and SSD trimming so far): emergency recovery, System Snapshots and
-   the update repo, layered under every chosen setup. Each needs engine changes
-   first.
+   Bedrock's boot menu setting, compressed swap, clock sync and SSD trimming so
+   far): emergency recovery and System Snapshots, layered under every chosen
+   setup. Each needs engine changes first. Also the update repository, once
+   it's published: the steps are in [HANDOFF.md](HANDOFF.md#updates).
 2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in
@@ -165,8 +166,8 @@ cargo build --release --features gui -p manifest-os -p manifest   # plus the gra
 cargo update -p manifest                           # move to the engine's latest main
 ```
 
-`-p manifest` builds the engine's own `manifest` binary too: the installer
-copies it into every system it installs, and the ISO bakes it in. To build the
+`-p manifest` builds the engine's own `manifest` binary too. The ISO has it, and
+carries it as a pacman package, which the installer puts on every system. To build the
 ISO, see [`iso/README.md`](iso/README.md).
 
 ### Working on both

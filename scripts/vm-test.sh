@@ -93,6 +93,9 @@ if ((build)); then
         sudo QUICK_ISO=1 "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
     else
         cp "$repo"/target/debug/{manifest,manifest-os} "$out/http/" # run.sh takes them
+        package="$("${engine:-$repo/../manifest}/packaging/build.sh" --binary "$out/http/manifest" "$out/http" 2>"$out/package.log")" ||
+            fail "couldn't package the engine: $(tail -n3 "$out/package.log")"
+        basename "$package" >"$out/http/engine-package"
     fi
 fi
 iso="$(ls -t "$repo"/iso/out/*.iso 2>/dev/null | head -n1 || true)"
@@ -281,6 +284,7 @@ grep -q '^check root-account=L' <<<"$report" || problems+=("root isn't locked")
 grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time zone wasn't applied")
 grep -q '^check boot-menu-wait=0$' <<<"$report" || problems+=("Bedrock's settings weren't applied")
 grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited at Bedrock's menu")
+grep -q '^check engine=manifest 0$' <<<"$report" || problems+=("the engine isn't pacman's alone, so updates won't reach it")
 grep -q '^check online=yes$' <<<"$report" || problems+=("the installed system isn't online")
 grep -q '^check history=yes$' <<<"$report" || problems+=("the applied manifest wasn't recorded, so there's no rollback")
 grep -q '^check os-name=Manifest OS$' <<<"$report" || problems+=("os-release doesn't say Manifest OS")
