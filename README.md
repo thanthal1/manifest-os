@@ -87,9 +87,10 @@ scripts/vm-test.sh --bios       # legacy BIOS
 
 **Next, in order:**
 
-1. **A Manifest OS base manifest**: branding, emergency recovery, System
-   Snapshots and the update repo, layered under every chosen setup. Each needs
-   engine changes first.
+1. **More of the base manifest** (`assets/base.json`, which has the branding and
+   Bedrock's boot menu setting so far): emergency recovery, System Snapshots and
+   the update repo, layered under every chosen setup. Each needs engine changes
+   first.
 2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in

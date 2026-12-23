@@ -11,6 +11,11 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// What Manifest OS itself puts under every setup (its name and logo, and no
+/// wait at Bedrock's boot menu), as a manifest like any other. A setup that
+/// declares the same thing wins.
+const BASE: &str = include_str!("../assets/base.json");
+
 /// One install, as every front-end hands it to the installer: written as JSON
 /// and passed to `manifest-os provision --plan plan.json` (see the contract in
 /// docs/front-ends.md). Unknown fields are an error, so a front-end's typo
@@ -39,13 +44,17 @@ pub struct InstallPlan {
 
 impl InstallPlan {
     /// Write the person's choices into a manifest, as `provision` does to the
-    /// staged one: a bootloader if it has none, the account as the first user
-    /// (with root locked beside it), and the hostname. Survey answers aren't
+    /// staged one: the base manifest underneath, a bootloader if it has none,
+    /// the account as the first user (with root locked beside it), and the
+    /// hostname. Survey answers aren't
     /// written here: the engine fills them in. Returns what changed, as
     /// sentences.
     pub fn write_into(&self, doc: &mut Value) -> Result<Vec<String>> {
         let mut notes = Vec::new();
         let obj = doc.as_object_mut().context("the manifest is not a JSON object")?;
+
+        let base: Value = serde_json::from_str(BASE).context("the base manifest is not JSON")?;
+        manifest::plugins::layer_under(obj, base.as_object().context("the base manifest is not a JSON object")?);
 
         if !obj.contains_key("boot") {
             obj.insert("boot".into(), serde_json::json!({ "loader": "grub" }));
@@ -263,6 +272,18 @@ mod tests {
         assert_eq!(m["system"]["timezone"], "UTC");
         assert_eq!(m["packages"][0], "helix");
         assert_eq!(m["boot"]["loader"], "grub");
+        assert_eq!(m["branding"]["name"], "Manifest OS");
+    }
+
+    #[test]
+    fn a_manifest_can_name_its_own_system() {
+        let plan: InstallPlan = serde_json::from_str(r#"{"disk":"/dev/vda","manifest":"x"}"#).unwrap();
+        let m = plan.installed_manifest(r#"{"schema_version":"1.0.0","branding":{"name":"Mine"}}"#).unwrap();
+        assert_eq!(m["branding"], serde_json::json!({"name": "Mine"}));
+        let m = plan.installed_manifest(r#"{"schema_version":"1.0.0"}"#).unwrap();
+        let m = manifest::manifest::Manifest::from_str(&m.to_string()).unwrap();
+        assert_eq!(m.branding.unwrap().id(), "manifestos");
+        assert_eq!(m.bedrock["init"]["timeout"], 0);
     }
 
     #[test]

@@ -410,26 +410,20 @@ Each of these is fixed in `manifest` first, then used here. More detail is in
 
 ### 2.1 Bedrock's own settings (the first boot waits on Bedrock's init menu)
 
-`/bedrock/etc/bedrock.conf` holds Bedrock's settings, including the init menu,
-its timeout and the default init. Nothing writes it, so every installed
-system shows the menu and waits out the timeout on each boot. It belongs in
-the manifest, but the file only exists after the hijack, and the engine runs
-before it.
+Done. `/bedrock/etc/bedrock.conf` holds Bedrock's settings, including the init
+menu, its timeout and the default init. Nothing wrote it, so every installed
+system showed the menu and waited 30 seconds on each boot.
 
-1. **A `bedrock` block, applied on first boot.** The engine installs a
-   one-shot unit that applies the block once the hijack has finished.
-   `manifest sync` applies it after that.
-2. **Hijack first, engine second.** The installer converts to Bedrock before
-   the engine runs, so the engine writes `bedrock.conf` directly. That means
-   finishing the hijack inside the chroot, which Bedrock 0.7 doesn't do: it
-   completes on first boot. That's likely an upstream change.
-3. **An upstream option for hijack-time settings.** A PR to Bedrock lets the
-   installer pass settings (a `bedrock.conf` fragment) to `--hijack`. Per
-   "fix Bedrock upstream", that would be carried as a pinned patch until it
-   merges.
-4. **Settings the engine can write before the hijack.** If Bedrock reads
-   settings from somewhere the engine can reach beforehand, the engine writes
-   there. That needs checking against Bedrock's source.
+The engine has a `bedrock` block, with the same sections and keys as that file.
+The file only exists after the hijack, and the engine runs before it, so the
+installer runs `manifest bedrock` right after converting: it applies the
+waiting parts of the recorded manifest. That covers the first boot, which a
+first-boot unit would miss, and needs no change to Bedrock.
+
+The base manifest (`assets/base.json`) sets `init.timeout` to 0: Bedrock starts
+the default init at once, and still asks if it can't. A setup that wants the
+menu sets its own timeout. For one boot, `bedrock_init=<stratum>:<path>` on the
+kernel command line picks another init.
 
 ### 2.2 The primary user
 
@@ -529,10 +523,11 @@ desktops, each run downloads them again.
 
 Each of these gets its own section in this document when work on it starts.
 
-1. **The Manifest OS base manifest**, layered under every setup: branding
-   (os-release, the logo), emergency recovery, System Snapshots and the update
-   repository. Each one needs engine changes first. If D6 picks option 2,
-   timezone, locale and keyboard live here.
+1. **The Manifest OS base manifest**, layered under every setup. Started:
+   `assets/base.json` has the branding (os-release, the logo). Next: emergency
+   recovery, System Snapshots and the update repository. Each one needs engine
+   changes first. If D6 picks option 2, timezone, locale and keyboard live
+   here.
 2. **The rest of `main`'s drift, one row at a time:** NVIDIA, printing,
    autologin, network, os-prober. Each becomes an engine feature, then a field
    the installer writes. The list is in HANDOFF.md under "Known drift".

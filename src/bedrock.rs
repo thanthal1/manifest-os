@@ -75,6 +75,12 @@ pub fn hijack(ctx: &Ctx) -> Result<()> {
         bail!("Bedrock's hijack exited cleanly but didn't stage its first-boot step (/bedrock/complete-hijack-install)");
     }
     println!("  · the Arch install is now Bedrock's `arch` stratum; the first boot completes the conversion");
+    // The manifest was applied before there was a Bedrock to configure. The
+    // engine has the parts that were waiting: Bedrock's settings and its name.
+    // Without them the system still boots, so this can't fail the install.
+    if let Err(e) = ctx.shell("arch-chroot /mnt manifest bedrock", true) {
+        println!("  · warning: Bedrock keeps its default settings ({e:#}); `sudo manifest bedrock` on the new system applies them");
+    }
     Ok(())
 }
 

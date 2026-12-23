@@ -442,6 +442,8 @@ fn stage_manifest(choice: &str, ctx: &Ctx) -> Result<()> {
 /// Write the person's choices into the staged manifest as ordinary fields, so
 /// the engine applies them like anything else a manifest declares:
 ///
+/// * the base manifest (`assets/base.json`), Manifest OS's own name and logo,
+///   goes under whatever the manifest says.
 /// * `boot`: a fresh disk must get a bootloader, so GRUB is added when the
 ///   manifest declares none (GRUB handles UEFI and BIOS).
 /// * `users`: the account becomes the manifest's primary (first) user, with

@@ -21,7 +21,8 @@ idea as the build philosophy: Manifest OS decides only what a manifest can't.
 - **An installed system gets no Manifest OS styling** beyond its identity (its
   name and logo in `os-release`). That identity is declared by the Manifest OS
   base manifest, like everything else about the installed system, and any
-  manifest can override it.
+  manifest can override it. The base manifest is
+  [`assets/base.json`](../assets/base.json).
 
 ## Use the platform's defaults
 

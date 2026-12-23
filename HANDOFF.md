@@ -77,7 +77,7 @@ the installer only writing the field into the staged manifest:
 | `install_nvidia_driver`, `install_printing` | `packages` + `services`, or a `detect`/`conditional` rule for NVIDIA |
 | `configure_autologin` | a `login` field |
 | `run_post_install_script` | `post_install` |
-| `brand_system` (os-release, logo, fastfetch config) | `files` in a Manifest OS base manifest |
+| `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
 | `stage_desktop_app`, `configure_updates` | packages from the Manifest OS repo, declared through `repos` |
@@ -94,7 +94,6 @@ not worked around here.
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
 | **The primary user.** Manifests hardcode their user's name in `files` paths and owners (`/home/alice/…`, `alice:alice`). | The installer renames the user by rewriting those paths (`repoint_home` in `src/plan.rs`). | A way for a manifest to say "the primary user" and "their home", so a user can be renamed with one field. |
-| **Bedrock's own settings.** `/bedrock/etc/bedrock.conf` (the boot-time init menu and its timeout, the default init, and more) is part of what the installed system is. | Installed systems keep Bedrock's shipped defaults, including the init menu on every boot (the VM test shows it waiting out its timeout). The engine runs before the hijack, so the file doesn't exist yet when it runs. | A `bedrock` block the engine applies on a Bedrock system, and a way to apply it after the hijack (on first boot, or a `manifest sync`). |
 | **Strata on Bedrock.** The engine's `strata` block builds its own chroots under `/strata`. | A manifest with `strata` on a Bedrock install gets the engine's chroots beside Bedrock's strata. | A Bedrock backend for `strata` that uses `brl fetch` and Bedrock's strata. |
 | **A greeter that isn't there.** `login.greeter_command` is written to greetd without checking it exists. | A manifest that names a greeter it never installs boots to a blank console with an error, and no login screen (Project AQUA did: its `aqua-greeter` needs its own install script and `rsync`). | After the last hook, check the greeter's program exists. If it doesn't, warn and use tuigreet. |
 | **Secrets in the manifest.** The account password travels inside the staged manifest. | The staged manifest is `root:installer 0640` during the install and the password is blanked afterwards. | A user `password` that can come from a survey `secret` (kept only in the answers file, which is deleted). |

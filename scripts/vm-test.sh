@@ -184,6 +184,11 @@ grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn'
 grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")
 grep -q '^check root=L' <<<"$report" || problems+=("root isn't locked")
 grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time zone wasn't applied")
+grep -q '^check boot-menu-wait=0$' <<<"$report" || problems+=("Bedrock's settings weren't applied")
+grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited at Bedrock's menu")
+grep -q '^check history=yes$' <<<"$report" || problems+=("the applied manifest wasn't recorded, so there's no rollback")
+grep -q '^check os-name=Manifest OS$' <<<"$report" || problems+=("os-release doesn't say Manifest OS")
+grep -q '^check fastfetch=OS: Manifest OS' <<<"$report" || problems+=("fastfetch doesn't say Manifest OS")
 grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard layout wasn't applied")
 if ((${#problems[@]})); then
     fail "$(IFS=';'; echo "${problems[*]}")"
