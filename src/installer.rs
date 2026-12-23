@@ -271,6 +271,9 @@ fn prepare_manifest(plan: &InstallPlan) -> Result<(String, manifest::manifest::M
         .and_then(|loaded| manifest::install::check(&loaded.manifest).map(|()| loaded.manifest))
         .with_context(|| format!("the manifest ({}) can't be installed", plan.manifest))?;
     println!("  · the engine accepts it");
+    for w in manifest::advice::warnings(&loaded) {
+        crate::events::warn(&w);
+    }
     Ok((text, loaded))
 }
 

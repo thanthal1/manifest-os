@@ -21,7 +21,7 @@ the answers, all through the engine, never by reading the manifest itself:
 
 | Need | Rust (the `manifest` crate) | Any language |
 |---|---|---|
-| What it builds: name, description, desktop, kernel, strata, package count, survey | `manifest::describe::summary(raw)` | `manifest describe FILE` (JSON on stdout) |
+| What it builds: name, description, desktop, kernel, strata, package count, survey, and `warnings` to show before installing | `manifest::describe::summary(raw)` | `manifest describe FILE` (JSON on stdout) |
 | Just the survey questions | `manifest::survey::questions(raw)` | the `survey` field of `manifest describe` |
 | Check answers by the install's own rules | `manifest::survey::check_answers(&questions, &answers)` | `manifest describe FILE --answers a.json`: a `problems` list, and exit code 1 if it isn't empty |
 | Check one answer, as a row is filled in | `manifest::survey::check_answer(&question, &answer)` | |
@@ -147,7 +147,7 @@ events is how long a stage took.
 | `started` | First, once. | `disk`, `manifest`, `firmware` (`uefi` or `bios`), `dry_run`, and `stages`: every stage title, in order. |
 | `stage` | A stage begins. | `index` (from 1), `total`, `title`. |
 | `step` | A step begins inside the current stage. | `title`: the same text the log shows in brackets. |
-| `warning` | Something went wrong that the install carried on without. | `message`: what, and what the person can do about it. Show it when the install ends. |
+| `warning` | Something went wrong that the install carried on without, or the setup leaves something out that a person may expect, like networking. | `message`: what, and what the person can do about it. Show it when the install ends. |
 | `log_saved` | Near the end, once per copy of the install log. | `path`, and `place`: `target` (on the installed system, at that path) or `usb` (on a USB stick, at that path from its top). Show where the log went, especially after a failure. |
 | `finished` | Last, on success. | `reboot`: whether the machine reboots next. |
 | `failed` | Last, on failure. | `message`: the error, as the log shows it. |

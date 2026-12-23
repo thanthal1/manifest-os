@@ -112,7 +112,7 @@ not worked around here.
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
 | **Dotfiles go to whoever runs the engine.** `dotfiles` are cloned and placed in the home of the account running it. | On a disk install that's the temporary `installer` account, so the person never gets them. No bundled setup uses `dotfiles`. | Place them in the main user's home and as that user, as `files` and `snippets` do. |
-| **No desktop, no network.** NetworkManager comes with a `desktop`; nothing else in a manifest turns networking on by default. | A setup without a desktop, like the VM test's, installs a system that isn't online, and says nothing about it. A stratum that `brl fetch` gets can't arrive on its first boot. | Networking as part of the engine's standard for an installed system, with a way to say no, or at least a warning. |
+| **The installer's Wi-Fi stays behind.** The network joined on the live system isn't on the installed one. | After the reboot the person joins it again and retypes the password; without a desktop, on the command line. | A way for a manifest to name a Wi-Fi network, with its password kept out of the recorded manifest. |
 
 ### Found in Bedrock Linux, not sent upstream yet
 

@@ -12,11 +12,11 @@ sys.path.insert(0, "/test")
 from drive import Atspi, Failed, Installer  # noqa: E402
 
 PASSWORD = "Correct-horse 7"
-# Every kind of question, and one that's only asked after another.
+# Every kind of question, and one that's only asked after another. No desktop,
+# so the review has something to warn about.
 QUESTIONS = {
     "schema_version": "1.0.0",
     "meta": {"name": "Every Question", "description": "Asks one of everything."},
-    "desktop": "sway",
     "system": {"hostname": "asked"},
     "packages": ["htop"],
     "survey": [
@@ -123,7 +123,7 @@ def everything(gui):
     time.sleep(0.5)
     gui.shot("review-manifest")
     shown = gui.everything_said()
-    for text in "Every Question", "Pretend NVMe", "Ada Lovelace", "Username ada", "blue", "lutris", "75":
+    for text in "Every Question", "Pretend NVMe", "Ada Lovelace", "Username ada", "blue", "lutris", "75", "will be offline":
         if text not in shown:
             raise Failed(f"the review doesn't mention “{text}”")
     for secret in PASSWORD, "s3cret-token", "open sesame now":
@@ -316,6 +316,8 @@ def setup(gui, stem):
     title = json.loads(file.read_text())["meta"]["name"]
     to_review(gui, title)
     gui.shot("review")
+    if "will be offline" in gui.everything_said():
+        raise Failed("the review warns that a desktop will be offline")
     gui.erase()
     gui.page("Installed")
     got = plan()

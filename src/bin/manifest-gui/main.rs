@@ -1496,6 +1496,11 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
 
     let setup = adw::PreferencesGroup::builder().title("Setup").build();
     setup.add(&info_row(&setup_name, summary.as_ref().map(|s| s.description.as_str()).unwrap_or_default()));
+    for w in summary.iter().flat_map(|s| &s.warnings) {
+        let row = info_row("Before you install", w);
+        row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+        setup.add(&row);
+    }
     body.append(&setup);
 
     let disk_title = choices.disk.as_ref().map(|d| d.title()).unwrap_or_default();
