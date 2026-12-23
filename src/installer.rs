@@ -85,7 +85,7 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     // The clock first: a manifest from a URL needs working HTTPS.
     fix_clock(ctx);
     let manifest = prepare_manifest(plan)?;
-    rank_mirrors(ctx);
+    choose_mirrors(ctx);
     ensure_keyring(ctx)?;
     bedrock::precheck(ctx)?;
 
@@ -169,32 +169,37 @@ fn fix_clock(ctx: &Ctx) {
     let _ = ctx.shell("printf '  · clock set to '; date -u '+%Y-%m-%d %H:%M:%S UTC'", true);
 }
 
-/// Point pacman at the Arch geo mirror plus speed-ranked backups, and use a
+/// Point pacman at Arch's own two mirrors plus the best of the rest, and use a
 /// curl downloader that is patient with a slow mirror (pacman's own aborts at
 /// <1 byte/s for 10 s, which killed real installs) but not with a dead one: a
 /// transfer stalled for a minute is retried, resuming where it stopped, and
 /// after five tries pacman moves on to the next mirror. Without the stall
 /// limit one dead connection hung an install for over an hour.
 ///
+/// The rest are ordered by the score Arch's mirror status gives them (up to
+/// date, quick to answer, seldom down), not by timing them from here: that
+/// downloads a database from each, never finished within its 45 seconds, and
+/// so left no backups at all. One 404 then ended an install.
+///
 /// The downloader is the live system's alone: pacstrap doesn't copy
 /// pacman.conf. It does copy the mirror list, which a new system needs one of.
 /// Best-effort.
-fn rank_mirrors(ctx: &Ctx) {
+fn choose_mirrors(ctx: &Ctx) {
     if ctx.dry_run {
         return;
     }
-    step("Selecting fast package mirrors");
+    step("Choosing package mirrors");
     let xfer = "XferCommand = /usr/bin/curl -fL -C - --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 --speed-limit 1 --speed-time 60 -o %o %u";
     let _ = ctx.shell(
         &format!(
-            "printf 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\\n' > /etc/pacman.d/mirrorlist; \
+            "printf 'Server = https://%s.mirror.pkgbuild.com/$repo/os/$arch\\n' geo fastly > /etc/pacman.d/mirrorlist; \
              if command -v reflector >/dev/null 2>&1; then \
-               timeout 45 reflector --protocol https --latest 15 --sort rate --download-timeout 4 \
-                 2>/dev/null >> /etc/pacman.d/mirrorlist || true; \
+               timeout 45 reflector --protocol https --completion-percent 100 --score 8 --sort score \
+                 2>/dev/null | grep '^Server' | grep -v 'mirror\\.pkgbuild\\.com' >> /etc/pacman.d/mirrorlist || true; \
              fi; \
              sed -i '/^[[:space:]]*XferCommand/d' /etc/pacman.conf; \
              sed -i '/^\\[options\\]/a {xfer}' /etc/pacman.conf; \
-             echo '  · geo mirror + ranked backups; resilient curl downloader'"
+             echo \"  · $(grep -c '^Server' /etc/pacman.d/mirrorlist) mirrors to try in turn; resilient curl downloader\""
         ),
         true,
     );

@@ -21,7 +21,7 @@ Three documents sit beside this one:
 | Engine `describe::summary`, `survey::questions`, `survey::check_answers`, `manifest describe` | Done. |
 | `manifest-gui` | Installs, from welcome to done: network, setup, questions, disk (with encryption, swap, a separate `/home` and a filesystem), account, review, progress. It opens on the live ISO's first console in `cage`. Nothing tests it automatically yet (D11). |
 | Storage | Done, except RAID1 and installing alongside another system. |
-| VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS, and for each disk layout. An install takes about 90 seconds. |
+| VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS, and for each disk layout. An install takes about 90 seconds. `scripts/desktop-test.py` then tries an installed desktop. |
 | VM screenshots (`scripts/vm-screenshot.sh`) | Works. It boots the ISO, presses keys through QEMU's monitor and saves screenshots. |
 
 The rules still hold, and every section below follows from them:
@@ -465,11 +465,16 @@ An install now takes about 90 seconds in the VM. What's left, by stage:
 
 | Stage | Time | Where it goes |
 |---|---|---|
-| Checking this computer | 46 s | Mostly mirror ranking (`reflector`, up to 45 s). |
+| Checking this computer | 46 s | Was mostly mirror ranking (`reflector`, up to 45 s); see D13. |
 | Installing the base system | 29 s | Installing 156 packages from the ISO. |
 | Applying your setup | 12 s | For the test manifest: `htop` and the bootloader. |
 
 ### D13. Ranking mirrors
+
+Now: Arch's two own mirrors (geo and Fastly), then the eight that Arch's mirror
+status scores best, with no speed test. Speed-testing never finished within its
+45 seconds, so it left a single mirror and no backups, and one 404 ended an
+install. The options below are for making large downloads faster.
 
 1. **Skip it when the base system comes from the ISO.** Use the geo mirror
    plus Arch's mirror-status list, unranked. Saves about 45 seconds. Large

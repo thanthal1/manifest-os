@@ -253,7 +253,8 @@ run_vm 1800 "$out/boot.log" || true
 # ---------------------------------------------------------------------------
 # 4. The first boot's checks
 # ---------------------------------------------------------------------------
-report="$(tr -d '\r' < "$out/boot.log" | sed -n '/^MANIFEST_VM_CHECK_BEGIN/,/^MANIFEST_VM_CHECK_END/p')"
+# A quiet boot can leave a terminal code on the line the report starts on.
+report="$(tr -d '\r' < "$out/boot.log" | sed -n '/MANIFEST_VM_CHECK_BEGIN/,/^MANIFEST_VM_CHECK_END/p' | sed '1s/.*MANIFEST/MANIFEST/')"
 [[ -n $report ]] || fail "the installed system never reported (it didn't boot, or hung: see boot.log)"
 echo "$report" | tee "$out/report.txt"
 problems=()

@@ -92,6 +92,17 @@ scripts/vm-test.sh --storage '{"passphrase":"unlock this disk","swap_gb":2}'
 scripts/vm-test.sh --engine ../manifest   # try an engine change before pushing it
 ```
 
+[`scripts/desktop-test.py`](scripts/desktop-test.py) then uses an installed
+desktop the way a person would: it logs in on the login screen, presses the
+screenshot and lock keys, plugs in a USB stick, and runs
+[a list of everyday things](scripts/vm-test/desktop-check.sh) that should work,
+from the clipboard to opening a PDF.
+
+```bash
+scripts/vm-test.sh --keep --manifest ../manifest/examples/sway-pro.json
+scripts/desktop-test.py audit-results/vm-test-<time>-uefi sway
+```
+
 **Next, in order:**
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
