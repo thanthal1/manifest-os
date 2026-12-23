@@ -68,12 +68,12 @@ impl InstallPlan {
             }
             let users = obj.entry("users").or_insert_with(|| serde_json::json!([]));
             let list = users.as_array_mut().context("`users` in the manifest is not a list")?;
-            let old = list.first().and_then(|u| u.get("name")).and_then(|n| n.as_str()).map(str::to_string);
             if list.is_empty() {
                 list.push(serde_json::json!({ "name": name }));
             }
             let primary = list[0].as_object_mut().context("the manifest's first user is not an object")?;
-            primary.insert("name".into(), name.clone().into());
+            // One the manifest named is renamed below, with their files.
+            primary.entry("name").or_insert_with(|| name.clone().into());
             primary.insert("password".into(), acct.password.clone().into());
             primary.insert("sudo".into(), true.into());
             if let Some(full) = acct.full_name.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
@@ -91,12 +91,9 @@ impl InstallPlan {
                 list.push(serde_json::json!({ "name": "root", "locked": true }));
                 notes.push(format!("root is locked: `{name}` administers the system with sudo"));
             }
-            match old {
-                Some(old) if old != name => {
-                    repoint_home(obj, &old, &name);
-                    notes.push(format!("the manifest's user `{old}` is now `{name}`, so your account gets its setup"));
-                }
-                _ => notes.push(format!("`{name}` is the primary user, with sudo")),
+            match manifest::users::rename_main_user(obj, &name) {
+                Some(old) => notes.push(format!("the manifest's user `{old}` is now `{name}`, so your account gets its setup")),
+                None => notes.push(format!("`{name}` is the primary user, with sudo")),
             }
         }
 
@@ -119,27 +116,6 @@ impl InstallPlan {
         self.write_into(&mut doc)?;
         let rendered = manifest::survey::render(&serde_json::to_string(&doc)?, &self.answers)?;
         Ok(serde_json::from_str(&rendered)?)
-    }
-}
-
-/// Manifests name their primary user's home in file paths and owners
-/// (`/home/alice/…`, `alice:alice`), so renaming the user means rewriting them.
-/// Engine gap: a manifest should be able to refer to "the primary user"
-/// instead (see HANDOFF.md, "Engine gaps found by the rewrite").
-fn repoint_home(obj: &mut serde_json::Map<String, Value>, old: &str, new: &str) {
-    let Some(files) = obj.get_mut("files").and_then(|f| f.as_array_mut()) else {
-        return;
-    };
-    let (old_home, new_home) = (format!("/home/{old}/"), format!("/home/{new}/"));
-    let old_owner = format!("{old}:{old}");
-    for f in files.iter_mut().filter_map(|f| f.as_object_mut()) {
-        if let Some(rest) = f.get("path").and_then(|p| p.as_str()).and_then(|p| p.strip_prefix(&old_home)) {
-            let path = format!("{new_home}{rest}");
-            f.insert("path".into(), path.into());
-        }
-        if f.get("owner").and_then(|o| o.as_str()) == Some(old_owner.as_str()) {
-            f.insert("owner".into(), format!("{new}:{new}").into());
-        }
     }
 }
 
@@ -284,19 +260,5 @@ mod tests {
         let m = manifest::manifest::Manifest::from_str(&m.to_string()).unwrap();
         assert_eq!(m.branding.unwrap().id(), "manifestos");
         assert_eq!(m.bedrock["init"]["timeout"], 0);
-    }
-
-    #[test]
-    fn renaming_the_user_repoints_their_files() {
-        let mut doc = serde_json::json!({
-            "files": [
-                { "path": "/home/alice/.config/x", "owner": "alice:alice" },
-                { "path": "/etc/y", "owner": "root:root" }
-            ]
-        });
-        repoint_home(doc.as_object_mut().unwrap(), "alice", "ada");
-        assert_eq!(doc["files"][0]["path"], "/home/ada/.config/x");
-        assert_eq!(doc["files"][0]["owner"], "ada:ada");
-        assert_eq!(doc["files"][1]["path"], "/etc/y");
     }
 }

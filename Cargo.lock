@@ -553,7 +553,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/thanthal1/manifest?branch=main#374c597bfa5ccc871bdab9625e864c5b161900db"
+source = "git+https://github.com/thanthal1/manifest?branch=main#10c9d84954fa5189663bf92e7d4dfe42a9217749"
 dependencies = [
  "anyhow",
  "clap",

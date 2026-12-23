@@ -427,16 +427,11 @@ kernel command line picks another init.
 
 ### 2.2 The primary user
 
-Manifests hardcode their user's name in `files` paths and owners. The
-installer renames the user by rewriting them (`repoint_home`), which is the
-OS doing a manifest's job.
-
-1. **`~` and `{{user}}` in `files`.** Paths and owners use them, and they mean
-   the first user in `users`. Renaming the user is then one field.
-2. **A `primary: true` flag on a user.** `~` means that user's home, and
-   front-ends set that user's name and password.
-3. **A separate `user` block** for the primary account, beside `users` for the
-   others.
+Done, as `~` and `{{user}}`. The first entry in `users` is the main user:
+`~/…` in `files` and `snippets` is their home, and `{{user}}` is their name
+anywhere, hooks included. The installer renames that user with the engine's
+`users::rename_main_user`, which also covers manifests that still spell the
+name out in paths and owners. It can't fix a name spelled out in a hook.
 
 ### 2.3 Secrets in the manifest
 

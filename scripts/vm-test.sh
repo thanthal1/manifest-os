@@ -14,8 +14,8 @@
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
-#   --manifest FILE install FILE instead of the test manifest. It must report
-#                   like scripts/vm-test/manifest.json does for step 3 to pass.
+#   --manifest FILE install FILE, such as a bundled setup, with the test
+#                   manifest's checks added to it
 #   --keep          keep the VM disk image afterwards; open it with scripts/vm-open.sh
 #
 # Results, serial logs and (with --keep) the disk go to
@@ -112,7 +112,18 @@ run_vm() {
 # Serve run.sh and the manifest to the VM. QEMU's user network reaches the
 # host's loopback at 10.0.2.2.
 cp "$here/run.sh" "$out/http/run.sh"
-cp "$manifest" "$out/http/manifest.json"
+python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" <<'PY'
+import json, sys
+test, setup = (json.load(open(p)) for p in sys.argv[1:3])
+if test != setup:
+    boot = setup.setdefault("boot", {"loader": "grub"})
+    boot["cmdline"] = boot.get("cmdline", []) + test["boot"]["cmdline"]
+    for key in ("packages", "files"):
+        have = setup.setdefault(key, [])
+        have += [x for x in test[key] if x not in have]
+    setup.setdefault("services", {}).setdefault("system", []).extend(test["services"]["system"])
+json.dump(setup, open(sys.argv[3], "w"), indent=2)
+PY
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$out/http" >"$out/http.log" 2>&1 &
 server=$!
@@ -190,6 +201,9 @@ grep -q '^check history=yes$' <<<"$report" || problems+=("the applied manifest w
 grep -q '^check os-name=Manifest OS$' <<<"$report" || problems+=("os-release doesn't say Manifest OS")
 grep -q '^check fastfetch=OS: Manifest OS' <<<"$report" || problems+=("fastfetch doesn't say Manifest OS")
 grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard layout wasn't applied")
+grep -q '^check not-theirs=0$' <<<"$report" || problems+=("files in the account's home belong to someone else")
+grep -q '^check homes=tester $' <<<"$report" || problems+=("/home has someone else's folder")
+grep -Eq '^check login-screen=(none|ok .*)$' <<<"$report" || problems+=("the login screen isn't installed")
 if ((${#problems[@]})); then
     fail "$(IFS=';'; echo "${problems[*]}")"
 fi

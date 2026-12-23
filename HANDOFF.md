@@ -93,9 +93,8 @@ not worked around here.
 
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
-| **The primary user.** Manifests hardcode their user's name in `files` paths and owners (`/home/alice/…`, `alice:alice`). | The installer renames the user by rewriting those paths (`repoint_home` in `src/plan.rs`). | A way for a manifest to say "the primary user" and "their home", so a user can be renamed with one field. |
+| **Dotfiles go to whoever runs the engine.** `dotfiles` are cloned and placed in the home of the account running it. | On a disk install that's the temporary `installer` account, so the person never gets them. No bundled setup uses `dotfiles`. | Place them in the main user's home and as that user, as `files` and `snippets` do. |
 | **Strata on Bedrock.** The engine's `strata` block builds its own chroots under `/strata`. | A manifest with `strata` on a Bedrock install gets the engine's chroots beside Bedrock's strata. | A Bedrock backend for `strata` that uses `brl fetch` and Bedrock's strata. |
-| **A greeter that isn't there.** `login.greeter_command` is written to greetd without checking it exists. | A manifest that names a greeter it never installs boots to a blank console with an error, and no login screen (Project AQUA did: its `aqua-greeter` needs its own install script and `rsync`). | After the last hook, check the greeter's program exists. If it doesn't, warn and use tuigreet. |
 | **Secrets in the manifest.** The account password travels inside the staged manifest. | The staged manifest is `root:installer 0640` during the install and the password is blanked afterwards. | A user `password` that can come from a survey `secret` (kept only in the answers file, which is deleted). |
 
 ## Repo layout
