@@ -16,6 +16,7 @@ use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
 use manifest_os::live;
+use manifest_os::storage::{self, Filesystem, Storage};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -112,8 +113,22 @@ fn continue_bar(page: &Page, label: &str) -> gtk::Button {
     let next = pill(label, true);
     next.set_margin_top(12);
     next.set_margin_bottom(12);
-    page.view.add_bottom_bar(&next);
+    let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    bar.append(&next);
+    page.view.add_bottom_bar(&bar);
     next
+}
+
+/// Why Continue was refused, right above it: a message in the page itself could
+/// be scrolled out of sight, and the button would seem to do nothing.
+fn problem_above(next: &gtk::Button) -> gtk::Label {
+    let problem = gtk::Label::builder().wrap(true).visible(false).margin_top(12).margin_start(24).margin_end(24).build();
+    problem.set_justify(gtk::Justification::Center);
+    problem.add_css_class("error");
+    if let Some(bar) = next.parent().and_downcast::<gtk::Box>() {
+        bar.prepend(&problem);
+    }
+    problem
 }
 
 /// Run `job` on a worker thread, then `done` with its result on the GTK main
@@ -540,6 +555,7 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
                     manifest: path.clone(),
                     answers: serde_json::Map::new(),
                     disk: None,
+                    storage: Storage::default(),
                     account: None,
                     hostname: None,
                     setup_hostname: setup_hostname.clone(),
@@ -576,6 +592,8 @@ struct Choices {
     answers: Map<String, Value>,
     /// The disk to erase, once chosen.
     disk: Option<live::Disk>,
+    /// How it's laid out.
+    storage: Storage,
     /// The person's account and the computer's name, once given.
     account: Option<manifest_os::plan::Account>,
     hostname: Option<String>,
@@ -962,8 +980,12 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
     warning.add_css_class("warning");
     body.append(&warning);
 
+    let layout = Rc::new(LayoutRows::new(&choices.storage));
+    body.append(&layout.group);
+
     let parts = page_parts("Choose a disk", "disk", &body);
     let next = continue_bar(&parts, "Continue");
+    let problem = problem_above(&next);
     next.set_sensitive(false);
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Look for disks again"));
@@ -974,6 +996,7 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
         warning,
         next: next.clone(),
         refresh: refresh.clone(),
+        layout: layout.clone(),
         chosen: std::cell::RefCell::new(None),
     });
     load_disks(picker.clone());
@@ -982,13 +1005,154 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
 
     let nav = nav.clone();
     next.connect_clicked(move |_| {
-        let mut choices = choices.clone();
-        choices.disk = picker.chosen.borrow().clone();
-        if choices.disk.is_some() {
-            nav.push(&account_page(&nav, choices, questions.clone()));
+        let Some(disk) = picker.chosen.borrow().clone() else { return };
+        let found = layout.read().and_then(|s| match s.problem(disk.size_bytes, manifest_os::installer::is_uefi()) {
+            Some(p) => Err(p),
+            None => Ok(s),
+        });
+        match found {
+            Ok(storage) => {
+                problem.set_visible(false);
+                let mut choices = choices.clone();
+                choices.disk = Some(disk);
+                choices.storage = storage;
+                nav.push(&account_page(&nav, choices, questions.clone()));
+            }
+            Err(p) => {
+                problem.set_text(&p);
+                problem.set_visible(true);
+            }
         }
     });
     parts.page
+}
+
+/// The choices about the disk's layout. Everything starts switched off: the
+/// default is one filesystem filling the disk.
+struct LayoutRows {
+    group: adw::PreferencesGroup,
+    encrypt: adw::ExpanderRow,
+    passphrase: adw::PasswordEntryRow,
+    confirm: adw::PasswordEntryRow,
+    home: adw::ExpanderRow,
+    root_size: adw::SpinRow,
+    swap: adw::ExpanderRow,
+    swap_size: adw::SpinRow,
+    filesystem: adw::ComboRow,
+    filesystems: Vec<Filesystem>,
+    /// The sizes last filled in for the chosen disk, for the system and swap.
+    suggested: std::cell::Cell<(u32, u32)>,
+}
+
+impl LayoutRows {
+    fn new(from: &Storage) -> LayoutRows {
+        let option = |title: &str, subtitle: &str, on: bool| {
+            adw::ExpanderRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .show_enable_switch(true)
+                .enable_expansion(on)
+                .expanded(on)
+                .build()
+        };
+        let size = |title: &str, value: u32, min: u32| {
+            let row = adw::SpinRow::with_range(f64::from(min), 100_000.0, 1.0);
+            row.set_title(title);
+            row.set_value(f64::from(value));
+            row
+        };
+        let encrypt = option(
+            "Encrypt the disk",
+            "Your files can't be read without a passphrase, which you type each time the computer starts",
+            from.passphrase.is_some(),
+        );
+        let passphrase = adw::PasswordEntryRow::builder().title("Passphrase").build();
+        let confirm = adw::PasswordEntryRow::builder().title("Confirm passphrase").build();
+        let forget = adw::ActionRow::builder()
+            .title("If you forget it, nothing on the disk can be recovered")
+            .build();
+        forget.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+        encrypt.add_row(&passphrase);
+        encrypt.add_row(&confirm);
+        encrypt.add_row(&forget);
+
+        let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", from.root_gb.is_some());
+        let root_size = size("Size of the system, in GB", from.root_gb.unwrap_or(80), storage::MIN_ROOT_GB);
+        root_size.set_subtitle("/home gets the rest of the disk");
+        home.add_row(&root_size);
+
+        let swap = option("Swap partition", "More room when memory runs out. Compressed swap in memory is always on", from.swap_gb.is_some());
+        let swap_size = size("Size, in GB", from.swap_gb.unwrap_or(8), 1);
+        swap.add_row(&swap_size);
+
+        // btrfs needs UEFI (see manifest_os::storage), so BIOS isn't offered it.
+        let mut filesystems = vec![Filesystem::Ext4];
+        if manifest_os::installer::is_uefi() {
+            filesystems.push(Filesystem::Btrfs);
+        }
+        filesystems.push(Filesystem::Xfs);
+        let names: Vec<&str> = filesystems.iter().map(|f| f.name()).collect();
+        let filesystem = adw::ComboRow::builder().title("Filesystem").model(&gtk::StringList::new(&names)).build();
+        let describe = |f: Filesystem| match f {
+            Filesystem::Ext4 => "The usual choice",
+            Filesystem::Btrfs => "Compresses files, and notices damaged ones",
+            Filesystem::Xfs => "Fast with large files. Can't be made smaller later",
+        };
+        let all = filesystems.clone();
+        filesystem.connect_selected_notify(move |row| {
+            row.set_subtitle(all.get(row.selected() as usize).map(|f| describe(*f)).unwrap_or_default());
+        });
+        let chosen = filesystems.iter().position(|f| *f == from.filesystem).unwrap_or(0);
+        filesystem.set_subtitle(describe(filesystems[chosen]));
+        filesystem.set_selected(chosen as u32);
+
+        let group = adw::PreferencesGroup::builder().title("Layout").build();
+        group.add(&encrypt);
+        group.add(&home);
+        group.add(&swap);
+        group.add(&filesystem);
+        // Sizes picked on an earlier visit aren't suggestions: 0 matches none.
+        let suggested = std::cell::Cell::new((from.root_gb.map_or(80, |_| 0), from.swap_gb.map_or(8, |_| 0)));
+        LayoutRows { group, encrypt, passphrase, confirm, home, root_size, swap, swap_size, filesystem, filesystems, suggested }
+    }
+
+    /// Fill in sizes that suit a disk, except where the person has set one.
+    fn suggest(&self, disk_bytes: u64) {
+        let (root, swap) = self.suggested.get();
+        let fitting = Storage::suggested_sizes(disk_bytes);
+        if self.root_size.value() as u32 == root {
+            self.root_size.set_value(f64::from(fitting.0));
+        }
+        if self.swap_size.value() as u32 == swap {
+            self.swap_size.set_value(f64::from(fitting.1));
+        }
+        self.suggested.set((if root == 0 { 0 } else { fitting.0 }, if swap == 0 { 0 } else { fitting.1 }));
+    }
+
+    /// What's chosen, or why it can't be used. Sizes are checked against the
+    /// disk by `Storage::problem`.
+    fn read(&self) -> Result<Storage, String> {
+        let passphrase = if self.encrypt.enables_expansion() {
+            let typed = self.passphrase.text().to_string();
+            let problem = storage::passphrase_problem(&typed)
+                .map(|p| (&self.passphrase, p))
+                .or_else(|| (typed != self.confirm.text()).then(|| (&self.confirm, "The passphrases don't match.".to_string())));
+            if let Some((row, message)) = problem {
+                self.encrypt.set_expanded(true);
+                row.grab_focus();
+                return Err(message);
+            }
+            Some(typed)
+        } else {
+            None
+        };
+        Ok(Storage {
+            filesystem: self.filesystems.get(self.filesystem.selected() as usize).copied().unwrap_or_default(),
+            passphrase,
+            root_gb: self.home.enables_expansion().then(|| self.root_size.value() as u32),
+            swap_gb: self.swap.enables_expansion().then(|| self.swap_size.value() as u32),
+        })
+    }
 }
 
 struct DiskPicker {
@@ -997,6 +1161,7 @@ struct DiskPicker {
     warning: gtk::Label,
     next: gtk::Button,
     refresh: gtk::Button,
+    layout: Rc<LayoutRows>,
     chosen: std::cell::RefCell<Option<live::Disk>>,
 }
 
@@ -1004,6 +1169,7 @@ impl DiskPicker {
     fn choose(&self, disk: Option<live::Disk>) {
         match &disk {
             Some(d) => {
+                self.layout.suggest(d.size_bytes);
                 self.warning.set_text(&erase_warning(d));
                 self.warning.set_visible(true);
             }
@@ -1254,6 +1420,7 @@ impl Choices {
     fn plan(&self) -> manifest_os::plan::InstallPlan {
         manifest_os::plan::InstallPlan {
             disk: self.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default(),
+            storage: self.storage.clone(),
             manifest: self.manifest.to_string_lossy().into_owned(),
             account: self.account.clone(),
             hostname: self.hostname.clone(),
@@ -1329,6 +1496,7 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         let row = info_row(&d.title(), &erase_warning(d));
         row.add_prefix(&gtk::Image::from_icon_name("drive-harddisk-symbolic"));
         group.add(&row);
+        group.add(&info_row("Layout", &choices.storage.summary()));
         body.append(&group);
     }
 

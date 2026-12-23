@@ -96,9 +96,9 @@ Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
 | | |
 |---|---|
 | Shows | Every disk the system could be installed to, with its model, size and what's on it now: each partition's label and filesystem, and any operating system found ("Windows 11, 120 GB used"). The disk the live system booted from isn't listed. |
-| Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. |
-| The first version | Erase the whole disk. That's all `provision` does today. |
-| Later (needed, step 8 below) | What `main` had: filesystem choice, a swap partition, root size and a separate `/home`, encryption (LUKS), LVM and RAID1, and installing alongside an existing system. Each one is a plan field, a page option and a VM test, through Bedrock's conversion too. |
+| Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. `storage`: the layout (docs/front-ends.md). |
+| Now | Erases the whole disk. Under the disks, "Layout": encryption, a separate `/home`, a swap partition and the filesystem, all off by default. The layouts are described in `src/storage.rs`. |
+| Later (needed, step 8 below) | RAID1, and installing alongside an existing system. Each one is a plan field, a page option and a VM test, through Bedrock's conversion too. |
 | Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
 
 The page says plainly what will be lost: "Everything on Samsung SSD 980 (1 TB)
@@ -526,9 +526,8 @@ Each of these gets its own section in this document when work on it starts.
 2. **The rest of `main`'s drift, one row at a time:** NVIDIA, printing,
    autologin, network, os-prober. Each becomes an engine feature, then a field
    the installer writes. The list is in HANDOFF.md under "Known drift".
-3. **Disk features, one per step:** alongside an existing OS (shrinking a
-   partition), LUKS, LVM, RAID1, swap and filesystem choice. These are the
-   OS's job. Each adds plan fields and an option on the disk page. `main` has
+3. **The remaining disk features:** alongside an existing OS (shrinking a
+   partition) and RAID1. These are the OS's job. Each adds plan fields and an option on the disk page. `main` has
    working code for all of them.
 4. **The TUI**, on the same contract: plan in, events out, describe for
    manifests. If D2 picks option 2 or 4, it shares the live-system code.
@@ -538,8 +537,6 @@ Each of these gets its own section in this document when work on it starts.
 
 ## Part 5: Housekeeping
 
-- **The `bedrock` branch isn't pushed.** Everything since the skeleton exists
-  only on this machine.
 - **`/usr/bin/manifest` on the development machine is an old engine.** It
   ignores `login.greeter_command`, so syncing with it would replace that
   machine's greeter. Use a freshly built engine until the package is updated.
@@ -581,14 +578,15 @@ Each step ends with the VM test passing and a commit.
    decided. The ISO installs from the GUI: `provision` runs as a child
    process with its events on fd 3 (D1).
 7. **The GUI install test** (1.10). Decide D11 first.
-8. **Storage options** (1.4, later), all needed before a release, in this
-   order: filesystem choice; swap partition; root size and a separate
-   `/home`; LUKS; LVM and RAID1; installing alongside an existing system,
-   last since it shrinks someone's partition. Port the disk code from
-   `main`'s `installer.rs` (`mkfs_root`, `setup_luks`, `setup_lvm`,
-   `setup_raid1`, `carve_alongside`, `shrink_filesystem`), not its manifest
-   work (`install_nvidia_driver`, `install_printing`,
-   `configure_autologin`). Each gets a plan field and a VM test.
+8. **Storage options** (1.4). Done: the filesystem (ext4, btrfs, XFS), a swap
+   partition, a separate `/home`, and encryption, which puts LVM inside LUKS.
+   btrfs uses systemd-boot and needs UEFI, because Bedrock and GRUB don't
+   work together on it. `scripts/vm-test.sh --storage` tests a layout. Still
+   to do before a release: RAID1, and installing alongside an existing
+   system, last since it shrinks someone's partition. Port those from
+   `main`'s `installer.rs` (`setup_raid1`, `carve_alongside`,
+   `shrink_filesystem`), not its manifest work (`install_nvidia_driver`,
+   `install_printing`, `configure_autologin`).
 9. **Bedrock's settings** (2.1), the most visible gap: every first boot waits
    on it.
 10. Part 4, in its order.

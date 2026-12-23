@@ -10,12 +10,20 @@
 #      computer: the fallback loader has to start it
 #   5. print PASS or FAIL
 #
-#   scripts/vm-test.sh [--bios] [--no-build] [--manifest FILE] [--keep]
+#   scripts/vm-test.sh [--bios] [--no-build] [--manifest FILE] [--storage JSON]
+#                      [--engine DIR] [--fresh] [--keep]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
 #   --manifest FILE install FILE, such as a bundled setup, with the test
 #                   manifest's checks added to it
+#   --storage JSON  lay the disk out like this: the plan's `storage`
+#                   (docs/front-ends.md). A passphrase is typed at each boot:
+#                   --storage '{"passphrase":"unlock this disk","swap_gb":2}'
+#   --engine DIR    build with the engine in DIR instead of the pinned one, to
+#                   test an engine change before pushing it
+#   --fresh         download every package. Otherwise those from earlier runs
+#                   are reused, from audit-results/pkg-cache
 #   --keep          keep the VM disk image afterwards; open it with scripts/vm-open.sh
 #
 # Results, serial logs and (with --keep) the disk go to
@@ -29,13 +37,19 @@ firmware=uefi
 build=1
 manifest="$here/manifest.json"
 keep=0
+storage='{}'
+engine=""
+cache="$repo/audit-results/pkg-cache"
 while (($#)); do
     case "$1" in
         --bios) firmware=bios ;;
         --no-build) build=0 ;;
         --manifest) manifest="$(realpath "$2")"; shift ;;
+        --storage) storage="$2"; shift ;;
+        --engine) engine="$(realpath "$2")"; shift ;;
+        --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -43,6 +57,10 @@ done
 
 out="$repo/audit-results/vm-test-$(date +%Y%m%d-%H%M%S)-$firmware"
 mkdir -p "$out/http"
+# A field of the storage plan, empty if it isn't set.
+stored() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("" if v is None else v)' "$storage" "$1"; }
+passphrase="$(stored passphrase)" filesystem="$(stored filesystem)"
+printf '%s\n' "$storage" >"$out/http/storage.json"
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
 
@@ -51,7 +69,19 @@ fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
 # ---------------------------------------------------------------------------
 if ((build)); then
     step "Building manifest-os and manifest"
-    (cd "$repo" && cargo build --release --features gui -p manifest-os -p manifest)
+    use=()
+    if [[ -n $engine ]]; then
+        echo "engine: $engine"
+        use=(--config "patch.\"https://github.com/thanthal1/manifest\".manifest.path=\"$engine\"")
+        # Building with it unpins the engine in Cargo.lock: put that back.
+        cp "$repo/Cargo.lock" "$out/Cargo.lock"
+        trap 'cp "$out/Cargo.lock" "$repo/Cargo.lock"' EXIT
+    fi
+    (cd "$repo" && cargo build --release --features gui "${use[@]}" -p manifest-os -p manifest)
+    if [[ -n $engine ]]; then
+        cp "$out/Cargo.lock" "$repo/Cargo.lock"
+        trap - EXIT
+    fi
     step "Building the ISO"
     sudo "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
 fi
@@ -69,7 +99,7 @@ label="$(dd if="$iso" bs=1 skip=32808 count=32 status=none | tr -d ' ')"
 # The VM
 # ---------------------------------------------------------------------------
 truncate -s 40G "$out/disk.raw"
-fw=()
+fw=() share=()
 if [[ $firmware == uefi ]]; then
     code=/usr/share/edk2/x64/OVMF_CODE.4m.fd
     vars=/usr/share/edk2/x64/OVMF_VARS.4m.fd
@@ -81,6 +111,31 @@ qemu=(qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none
       -nic user,model=virtio-net-pci "${fw[@]}"
       -drive "file=$out/disk.raw,if=none,id=target,format=raw"
       -device virtio-blk-pci,drive=target,serial=manifest-target)
+if [[ -n $cache ]]; then
+    mkdir -p "$cache"
+    share=(-virtfs "local,path=$cache,mount_tag=pkgcache,security_model=none")
+fi
+
+# The serial console: everything it prints goes to LOG, and SOCK types into it.
+serial() { echo "-chardev socket,id=console,path=$2,server=on,wait=off,logfile=$1 -serial chardev:console"; }
+# Type the disk's passphrase whenever the console asks for it.
+unlocker() {
+    [[ -n $passphrase ]] || return 0
+    python3 -I - "$1" "$passphrase" <<'PY' &
+import socket, sys, time
+path, passphrase = sys.argv[1:]
+for _ in range(100):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.connect(path); break
+    except OSError:
+        time.sleep(0.1)
+seen = b""
+while data := s.recv(4096):
+    seen = (seen + data)[-400:]
+    if b"passphrase for" in seen.lower():
+        time.sleep(1); s.sendall(passphrase.encode() + b"\r"); seen = b""
+PY
+}
 
 # Run the VM in the background and watch its serial log, so a boot that falls
 # into a rescue shell or a kernel panic fails at once instead of waiting out
@@ -88,8 +143,10 @@ qemu=(qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none
 run_vm() {
     local limit=$1 log=$2; shift 2
     : >"$log"
-    "${qemu[@]}" "$@" -serial "file:$log" &
+    # shellcheck disable=SC2046
+    "${qemu[@]}" "$@" $(serial "$log" "$out/console.sock") &
     local vm=$! waited=0
+    unlocker "$out/console.sock"
     while kill -0 "$vm" 2>/dev/null; do
         if grep -aqE 'Falling back to interactive prompt|Kernel panic|You are in emergency mode|Give root password for maintenance' "$log"; then
             sleep 2
@@ -111,6 +168,7 @@ run_vm() {
 
 # Serve run.sh and the manifest to the VM. QEMU's user network reaches the
 # host's loopback at 10.0.2.2.
+[[ -n $cache ]] && echo "packages from earlier runs: $cache"
 cp "$here/run.sh" "$out/http/run.sh"
 python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" <<'PY'
 import json, sys
@@ -142,7 +200,7 @@ step "Installing in the VM ($firmware); serial log: $out/install.log"
 # The ISO goes in as a read-only virtio disk, not an emulated CD: the live
 # initramfs didn't find an IDE CD-ROM here. run.sh finds the target disk by its
 # serial number, so the disks' order doesn't matter.
-run_vm 5400 "$out/install.log" -no-reboot \
+run_vm 5400 "$out/install.log" -no-reboot "${share[@]}" \
     -drive "file=$iso,if=virtio,format=raw,readonly=on" \
     -kernel "$out/arch/boot/x86_64/vmlinuz-linux" \
     -initrd "$out/arch/boot/x86_64/initramfs-linux.img" \
@@ -159,6 +217,7 @@ stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]
 [[ "$(tail -n1 <<<"$events")" == '{"event":"finished","reboot":false,"at":'* ]] ||
     fail "the events didn't end with finished: $(tail -n1 <<<"$events")"
 ! grep -q test1234 <<<"$events" || fail "the events contain the account password"
+[[ -z $passphrase ]] || ! grep -aqF "$passphrase" "$out/install.log" || fail "the install log contains the disk's passphrase"
 echo "install: ok (events: 6 stages, then finished)"
 # How long each stage took, from the events' timestamps.
 python3 -I -c '
@@ -193,7 +252,7 @@ grep -Eq '^check strata=.*\barch\b' <<<"$report" || problems+=("no arch stratum"
 grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
 grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
 grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")
-grep -q '^check root=L' <<<"$report" || problems+=("root isn't locked")
+grep -q '^check root-account=L' <<<"$report" || problems+=("root isn't locked")
 grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time zone wasn't applied")
 grep -q '^check boot-menu-wait=0$' <<<"$report" || problems+=("Bedrock's settings weren't applied")
 grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited at Bedrock's menu")
@@ -204,6 +263,19 @@ grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard
 grep -q '^check not-theirs=0$' <<<"$report" || problems+=("files in the account's home belong to someone else")
 grep -q '^check homes=tester $' <<<"$report" || problems+=("/home has someone else's folder")
 grep -Eq '^check login-screen=(none|ok .*)$' <<<"$report" || problems+=("the login screen isn't installed")
+# The disk's layout.
+grep -q "^check root=${filesystem:-ext4} on " <<<"$report" || problems+=("root isn't ${filesystem:-ext4}")
+swap="$(sed -n 's/^check swap=//p' <<<"$report")"
+[[ $swap == *zram0* ]] || problems+=("no compressed swap")
+[[ -z $(stored swap_gb) ]] || (($(wc -w <<<"$swap") >= 2)) || problems+=("the swap partition isn't in use")
+if [[ -n $(stored root_gb) ]]; then
+    grep -q "^check separate-home=${filesystem:-ext4}$" <<<"$report" || problems+=("/home isn't its own filesystem")
+fi
+if [[ -n $passphrase ]]; then
+    grep -Eq '^check root=.* on lvm crypt part disk $' <<<"$report" || problems+=("root isn't on the encrypted disk")
+    ! grep '^check initramfs=' <<<"$report" | grep -qv 'KEYMAP=uk asks-for-passphrase$' || problems+=("an initramfs asks for the passphrase with the wrong keymap")
+    grep -q '^check initramfs=' <<<"$report" || problems+=("no initramfs was checked")
+fi
 if ((${#problems[@]})); then
     fail "$(IFS=';'; echo "${problems[*]}")"
 fi
@@ -215,8 +287,10 @@ if [[ $firmware == uefi ]]; then
     cp "$vars" "$out/blank-vars.fd"
     : >"$out/fallback.log"
     # -snapshot: nothing this boot writes is kept, so it can be cut off.
-    "${qemu[@]/"$out/vars.fd"/"$out/blank-vars.fd"}" -snapshot -serial "file:$out/fallback.log" &
+    # shellcheck disable=SC2046
+    "${qemu[@]/"$out/vars.fd"/"$out/blank-vars.fd"}" -snapshot $(serial "$out/fallback.log" "$out/console.sock") &
     vm=$! up=0
+    unlocker "$out/console.sock"
     for _ in $(seq 90); do
         grep -aq 'Bedrock Linux' "$out/fallback.log" && { up=1; break; }
         kill -0 "$vm" 2>/dev/null || break

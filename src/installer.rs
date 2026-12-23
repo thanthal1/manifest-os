@@ -3,7 +3,8 @@
 //! It does only what a manifest can't:
 //!
 //! 1. **The live environment**: network, clock, mirrors, keyring.
-//! 2. **The disk**: erase, partition, format, mount.
+//! 2. **The disk**: erase, partition, encrypt, format, mount
+//!    ([`crate::storage`]).
 //! 3. **The base**: `pacstrap` a minimal Arch, `genfstab`.
 //! 4. **The manifest**: stage it, write the person's choices into it as
 //!    ordinary fields (bootloader, account, hostname), and run
@@ -17,8 +18,8 @@
 //! changes. This file never grows a step that configures the installed system
 //! by itself (see "Build philosophy" in README.md).
 //!
-//! This is the rewrite's skeleton: erase-disk installs only, ext4 root, GRUB.
-//! Dual boot, LUKS, LVM, RAID and swap options come back one at a time.
+//! Installs erase a whole disk; how it's laid out is [`crate::storage`].
+//! RAID1 and installing alongside another system are still to come.
 
 use crate::bedrock;
 use crate::events::{self, stage, step};
@@ -41,8 +42,14 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     }
     // Refuse the live medium, a partition, a read-only or too-small disk
     // before anything is touched, whichever front-end wrote the plan.
-    if !ctx.dry_run {
-        crate::live::check_install_disk(&plan.disk)?;
+    let size = match crate::live::check_install_disk(&plan.disk) {
+        Ok(disk) => disk.size_bytes,
+        // A dry run may name a disk that isn't here.
+        Err(_) if ctx.dry_run => u64::MAX,
+        Err(e) => return Err(e),
+    };
+    if let Some(problem) = plan.storage.problem(size, is_uefi()) {
+        bail!("the disk can't be laid out like that: {problem}");
     }
     let uefi = is_uefi();
     events::emit(&events::Event::Started {
@@ -80,15 +87,13 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
 
     // 2. The disk.
     stage(2);
-    free_disk(&plan.disk, ctx);
-    let parts = partition(&plan.disk, uefi, ctx)?;
-    format(&parts, ctx)?;
-    mount(&parts, ctx)?;
+    println!("  · layout: {}", plan.storage.summary());
+    crate::storage::prepare(&plan.disk, &plan.storage, uefi, ctx)?;
     setup_install_zram(ctx)?;
 
     // 3. The base.
     stage(3);
-    pacstrap(ctx)?;
+    pacstrap(&crate::storage::packages(&plan.storage), ctx)?;
     ctx.shell("genfstab -U /mnt >> /mnt/etc/fstab", true)?;
 
     // 4. The manifest.
@@ -232,81 +237,9 @@ fn precheck_manifest(choice: &str) -> Result<()> {
 // 2. The disk
 // ---------------------------------------------------------------------------
 
-/// The partitions the install uses.
-struct Parts {
-    esp: Option<String>,
-    root: String,
-}
-
-/// Device path for partition `n` of `disk`: nvme/mmc devices need a `p`
-/// separator (`/dev/nvme0n1p1`), plain `sdX` devices don't.
-fn part_path(disk: &str, n: u32) -> String {
-    let sep = if disk.chars().last().is_some_and(|c| c.is_ascii_digit()) { "p" } else { "" };
-    format!("{disk}{sep}{n}")
-}
-
-/// Unmount anything still using the disk (a leftover `/mnt`, swap, automounted
-/// partitions) so the kernel can re-read its partition table. Best-effort.
-fn free_disk(disk: &str, ctx: &Ctx) {
-    step("Releasing the disk");
-    let _ = ctx.shell(
-        &format!(
-            "umount -R /mnt 2>/dev/null || true; \
-             swapoff -a 2>/dev/null || true; \
-             for p in $(lsblk -lnpo NAME {disk} 2>/dev/null | tail -n +2); do \
-                swapoff \"$p\" 2>/dev/null || true; \
-                umount -fR \"$p\" 2>/dev/null || true; \
-             done; \
-             udevadm settle 2>/dev/null || true"
-        ),
-        true,
-    );
-}
-
-/// Erase the disk and lay out `[ESP (UEFI only)] root`. BIOS gets an MBR label
-/// with the boot flag on root.
-fn partition(disk: &str, uefi: bool, ctx: &Ctx) -> Result<Parts> {
-    step("Partitioning");
-    let layout = if uefi { "label: gpt\n,550M,U\n,,L\n" } else { "label: dos\n,,L,*\n" };
-    ctx.shell(
-        &format!(
-            "set -e\n\
-             wipefs -af {disk} >/dev/null 2>&1 || true\n\
-             printf '{layout}' | sfdisk --force --wipe always {disk}\n\
-             partprobe {disk} >/dev/null 2>&1 || true\n\
-             udevadm settle >/dev/null 2>&1 || true"
-        ),
-        true,
-    )?;
-    Ok(if uefi {
-        Parts { esp: Some(part_path(disk, 1)), root: part_path(disk, 2) }
-    } else {
-        Parts { esp: None, root: part_path(disk, 1) }
-    })
-}
-
-/// ext4 root: Bedrock needs xattrs and file capabilities on root, and warns off
-/// GRUB on btrfs, so ext4 is the one root filesystem for now.
-fn format(parts: &Parts, ctx: &Ctx) -> Result<()> {
-    step("Formatting");
-    if let Some(esp) = &parts.esp {
-        ctx.sudo("mkfs.fat", &["-F32", esp])?;
-    }
-    ctx.sudo("mkfs.ext4", &["-F", &parts.root])
-}
-
-fn mount(parts: &Parts, ctx: &Ctx) -> Result<()> {
-    ctx.sudo("mount", &[&parts.root, "/mnt"])?;
-    if let Some(esp) = &parts.esp {
-        ctx.sudo("mkdir", &["-p", "/mnt/boot"])?;
-        ctx.sudo("mount", &[esp, "/mnt/boot"])?;
-    }
-    Ok(())
-}
-
 /// Compressed RAM swap for the install itself, so low-memory machines survive
-/// pacstrap and AUR builds. Live environment only: the installed system's swap
-/// is the manifest's business.
+/// pacstrap and AUR builds. Live environment only: the installed system's is the
+/// manifest's (`system.zram`, on in assets/base.json).
 fn setup_install_zram(ctx: &Ctx) -> Result<()> {
     step("Preparing low-memory install swap");
     ctx.shell(
@@ -339,13 +272,13 @@ echo "  · enabled ${size_mb}M compressed zram swap"
 /// [`rank_mirrors`] configured, which pacstrap copies into the new root.
 pub const BASE_PACKAGES: [&str; 6] = ["base", "linux", "linux-firmware", "mkinitcpio", "sudo", "curl"];
 
-/// Where the live ISO keeps the package files of [`BASE_PACKAGES`] and their
-/// dependencies (iso/build.sh puts them there). Only pacstrap reads them: the
+/// Where the live ISO keeps the package files of [`BASE_PACKAGES`], the disk
+/// tools ([`crate::storage::ALL_PACKAGES`]) and their dependencies (iso/build.sh puts them there). Only pacstrap reads them: the
 /// engine's later installs run in the new root, which can't see the ISO. Read-only, and possibly older than the mirrors: pacman takes a
 /// file from here only when it's exactly the version it wants.
 pub const ISO_PACKAGE_CACHE: &str = "/usr/share/manifest-os/pkg";
 
-fn pacstrap(ctx: &Ctx) -> Result<()> {
+fn pacstrap(disk_tools: &[&str], ctx: &Ctx) -> Result<()> {
     step("Installing the base system (pacstrap)");
     let mut args = vec!["-K"];
     let conf = "/tmp/manifest-os-pacstrap.conf";
@@ -364,6 +297,7 @@ fn pacstrap(ctx: &Ctx) -> Result<()> {
     }
     args.push("/mnt");
     args.extend(BASE_PACKAGES);
+    args.extend(disk_tools);
     ctx.sudo("pacstrap", &args)
 }
 
@@ -445,7 +379,8 @@ fn stage_manifest(choice: &str, ctx: &Ctx) -> Result<()> {
 /// * the base manifest (`assets/base.json`), Manifest OS's own name and logo,
 ///   goes under whatever the manifest says.
 /// * `boot`: a fresh disk must get a bootloader, so GRUB is added when the
-///   manifest declares none (GRUB handles UEFI and BIOS).
+///   manifest declares none (GRUB handles UEFI and BIOS). btrfs takes
+///   systemd-boot instead, whatever the manifest says ([`crate::storage`]).
 /// * `users`: the account becomes the manifest's primary (first) user, with
 ///   the password, `wheel` and sudo. If the manifest already names a primary
 ///   user, that user is renamed, so the account gets the manifest's setup.
@@ -498,13 +433,14 @@ fn stage_binary(ctx: &Ctx) -> Result<()> {
 /// Run `manifest install` inside the new root as the installer account.
 fn run_manifest(answers: Option<&str>, ctx: &Ctx) -> Result<()> {
     step("Applying the manifest");
-    // A prebuilt paru baked into the ISO's package cache saves a 20-30 minute
-    // source build; the engine's paru bootstrap picks it up from the target's
-    // cache. Best-effort.
+    // Packages the live system has in its cache don't need downloading: a
+    // prebuilt paru baked into the ISO, which saves the engine a 20-30 minute
+    // source build, and whatever scripts/vm-test.sh kept from earlier runs.
+    // pacman takes one only if it's exactly the version it wants. Best-effort.
     if !ctx.dry_run {
         let _ = ctx.shell(
             "mkdir -p /mnt/var/cache/pacman/pkg && \
-             cp -n /var/cache/pacman/pkg/paru-[0-9]*.pkg.tar.* /mnt/var/cache/pacman/pkg/ 2>/dev/null || true",
+             cp -n /var/cache/pacman/pkg/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ 2>/dev/null || true",
             true,
         );
     }
@@ -612,13 +548,6 @@ mod tests {
         assert_eq!(manifest_source("my-setup.json"), "my-setup.json");
         assert_eq!(manifest_source("sway-pro"), "/usr/share/manifest-os/examples/sway-pro.json");
     }
-
-    #[test]
-    fn nvme_partitions_get_a_p() {
-        assert_eq!(part_path("/dev/nvme0n1", 2), "/dev/nvme0n1p2");
-        assert_eq!(part_path("/dev/sda", 2), "/dev/sda2");
-    }
-
 
     #[test]
     fn cache_dirs_replace_the_old_ones_in_order() {

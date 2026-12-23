@@ -7,6 +7,7 @@
 //! installer never configures the installed system itself. See the build
 //! philosophy in README.md: fix the engine, not the OS.
 
+use crate::storage::{Filesystem, Storage};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,6 +26,10 @@ const BASE: &str = include_str!("../assets/base.json");
 pub struct InstallPlan {
     /// The whole disk to erase, e.g. `/dev/sda`.
     pub disk: String,
+    /// How the disk is laid out: filesystem, encryption, a separate `/home`,
+    /// a swap partition. Left out, it's one ext4 root filling the disk.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub storage: Storage,
     /// The manifest to apply: a local path, an http(s) URL, or the name of one
     /// bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`).
     pub manifest: String,
@@ -40,6 +45,10 @@ pub struct InstallPlan {
     /// for `boolean`, `number` and `multiselect` questions expect.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub answers: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_default(storage: &Storage) -> bool {
+    *storage == Storage::default()
 }
 
 impl InstallPlan {
@@ -59,6 +68,13 @@ impl InstallPlan {
         if !obj.contains_key("boot") {
             obj.insert("boot".into(), serde_json::json!({ "loader": "grub" }));
             notes.push("no bootloader declared: added GRUB".to_string());
+        }
+        if self.storage.filesystem == Filesystem::Btrfs {
+            if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
+                if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
+                    notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
+                }
+            }
         }
 
         if let Some(acct) = &self.account {
@@ -233,6 +249,7 @@ mod tests {
             "packages":["{{editor}}"]}"#;
         let plan = InstallPlan {
             disk: "/dev/vda".into(),
+            storage: Storage::default(),
             manifest: "x".into(),
             account: Some(Account { username: "ada".into(), password: "pw".into(), full_name: Some("Ada L".into()) }),
             hostname: Some("box".into()),
@@ -260,5 +277,19 @@ mod tests {
         let m = manifest::manifest::Manifest::from_str(&m.to_string()).unwrap();
         assert_eq!(m.branding.unwrap().id(), "manifestos");
         assert_eq!(m.bedrock["init"]["timeout"], 0);
+        assert_eq!(m.system.zram, Some(true));
+    }
+
+    #[test]
+    fn btrfs_never_gets_grub_and_the_passphrase_stays_out_of_the_manifest() {
+        let plan: InstallPlan = serde_json::from_str(
+            r#"{"disk":"/dev/vda","manifest":"x","storage":{"filesystem":"btrfs","passphrase":"correct horse"}}"#,
+        )
+        .unwrap();
+        for raw in [r#"{"schema_version":"1.0.0"}"#, r#"{"schema_version":"1.0.0","boot":{"loader":"grub","timeout":3}}"#] {
+            let m = plan.installed_manifest(raw).unwrap();
+            assert_eq!(m["boot"]["loader"], "systemd-boot");
+            assert!(!m.to_string().contains("horse"));
+        }
     }
 }

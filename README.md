@@ -83,32 +83,35 @@ to under 30 seconds, and it spares the mirrors.
 scripts/vm-test.sh              # build everything, test on UEFI
 scripts/vm-test.sh --no-build   # reuse the last ISO
 scripts/vm-test.sh --bios       # legacy BIOS
+scripts/vm-test.sh --storage '{"passphrase":"unlock this disk","swap_gb":2}'
+scripts/vm-test.sh --engine ../manifest   # try an engine change before pushing it
 ```
 
 **Next, in order:**
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
-   Bedrock's boot menu setting so far): emergency recovery, System Snapshots and
+   Bedrock's boot menu setting, compressed swap, clock sync and SSD trimming so far): emergency recovery, System Snapshots and
    the update repo, layered under every chosen setup. Each needs engine changes
    first.
 2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in
    [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).
-3. **Disk features, one per step**: alongside Windows, LUKS, LVM, RAID1, swap
-   options. These rightly belong here.
+3. **The remaining disk features**: RAID1 and installing alongside Windows.
+   These rightly belong here.
 4. **Front-ends**: the GTK installer (`manifest-gui`) installs from start to
    finish. The live ISO opens it on the first console. It has the welcome
    page, the network page (shown only when offline; it joins Wi-Fi through
    iwd), the bundled setups, as the engine describes them, the setup's
    questions (in sections, each asked only when earlier answers match, with
    the time zone, language and keyboard layout), the disk (the whole disk,
-   erased; it names what will be lost), the account (root is locked; the
+   erased; it names what will be lost) and its layout (encryption, a separate
+   `/home`, a swap partition, ext4, btrfs or XFS), the account (root is locked; the
    account has sudo), and a review that shows the manifest as it will be
    installed. Then it runs `provision` and follows its progress events to
    a done or failed page. The install log is kept on the installed system
-   and copied to any writable USB stick. Next come storage options (LUKS,
-   filesystems, swap; see the plan) and the TUI. `main`'s pages are a
+   and copied to any writable USB stick. Next come installing
+   alongside another system and the TUI. `main`'s pages are a
    reference (`git show main:src/bin/manifest-gui/main.rs`), not a port:
    they ran the install in-process. `scripts/vm-screenshot.sh` boots the
    ISO and screenshots the installer, pressing keys, clicking, typing and

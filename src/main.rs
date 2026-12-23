@@ -195,7 +195,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::IsoPackages => {
-            for p in installer::BASE_PACKAGES {
+            for p in installer::BASE_PACKAGES.iter().chain(&manifest_os::storage::ALL_PACKAGES) {
                 println!("{p}");
             }
             Ok(())
@@ -223,6 +223,7 @@ fn run() -> Result<()> {
                     };
                     InstallPlan {
                         disk,
+                        storage: Default::default(),
                         manifest,
                         account,
                         hostname,

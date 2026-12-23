@@ -75,6 +75,7 @@ error, so a typo fails loudly instead of being ignored.
 ```json
 {
   "disk": "/dev/nvme0n1",
+  "storage": { "filesystem": "ext4", "passphrase": "…", "root_gb": 80, "swap_gb": 8 },
   "manifest": "sway-pro",
   "account": { "username": "ada", "password": "…", "full_name": "Ada Lovelace" },
   "hostname": "ada-laptop",
@@ -85,16 +86,31 @@ error, so a typo fails loudly instead of being ignored.
 | Field | Meaning |
 |---|---|
 | `disk` | The whole disk to **erase**. |
+| `storage` | How it's laid out. Left out, or `{}`, it's one ext4 filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
 | `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |
 | `hostname` | Overrides the manifest's `system.hostname`. |
 | `answers` | Answers to the manifest's survey questions, by question id. Values keep their JSON type: `true`, `8080`, `["a", "b"]`. This includes the questions every install asks (`system.timezone`, `system.locale`, `system.keyboard`), which `manifest describe` lists with the rest. |
 
-Everything in a plan except `disk` ends up as fields in the manifest the engine
+`storage` has four fields, all optional. Sizes are in GB (powers of 1000):
+
+| Field | Meaning |
+|---|---|
+| `filesystem` | `ext4` (the default), `btrfs` or `xfs`, for the system and `/home`. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. |
+| `passphrase` | Encrypt the disk (LUKS2), all but `/boot`. It's typed each time the computer starts. At least 8 characters, and only unaccented ones, since a bare console asks for it. |
+| `root_gb` | Give the system this much, and a separate `/home` the rest. |
+| `swap_gb` | Add a swap partition of this size, inside the encryption if there is any. Compressed swap in memory isn't a disk choice: Manifest OS's base manifest turns it on (`system.zram`). |
+
+`Storage::problem(disk_bytes, uefi)` says what's wrong with a choice in a
+sentence, as `provision` will, and `Storage::summary()` describes it in a line
+for a review page. The passphrase is only ever used to make and open the
+container: it's never written to the manifest, the log or the events.
+
+Everything in a plan except `disk` and `storage` ends up as fields in the manifest the engine
 applies. That's the build philosophy: the installer owns the disk, and the
 manifest says what the system is.
 
-The plan holds a password, so write it somewhere only root and the front-end
+The plan holds passwords, so write it somewhere only root and the front-end
 can read (mode `0600`), and delete it after the install. `provision` never
 echoes it, in the log or in events.
 
