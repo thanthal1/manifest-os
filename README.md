@@ -59,7 +59,8 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
 - two front-ends, the graphical installer and `manifest-os provision`, and one
   install plan: a disk, a manifest and the person's choices
 - the finished manifest, choices and answers included, is checked by the
-  engine before the disk is touched, wherever it came from
+  engine before the disk is touched, wherever it came from, and every package
+  it names is looked up
 - erase-disk installs on UEFI and BIOS: ext4, btrfs or XFS, with encryption, a
   separate `/home` and a swap partition if wanted
 - `pacstrap` a minimal Arch, then write the account, hostname and a default GRUB

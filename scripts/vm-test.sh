@@ -185,6 +185,9 @@ json.dump(setup, open(sys.argv[3], "w"), indent=2)
 PY
 # For run.sh: refused only once its answer, a desktop there isn't, is filled in.
 echo '{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"Desktop","required":true}],"desktop":"{{wm}}"}' >"$out/http/refused.json"
+# And one whose only fault is a package that doesn't exist, which takes the
+# package lists and the AUR to find out.
+echo '{"schema_version":"1.0.0","packages":["htop","manifest-no-such-package"]}' >"$out/http/typo.json"
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$out/http" >"$out/http.log" 2>&1 &
 server=$!
@@ -222,7 +225,7 @@ stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]
 ! grep -q test1234 <<<"$events" || fail "the events contain the account password"
 [[ -z $passphrase ]] || ! grep -aqF "$passphrase" "$out/install.log" || fail "the install log contains the disk's passphrase"
 log="$(tr -d '\r' < "$out/install.log")"
-for bad in missing.json refused.json; do
+for bad in missing.json refused.json typo.json; do
     grep -q "^REFUSED $bad refused=yes disk-untouched=yes:" <<<"$log" ||
         fail "a manifest that can't be installed wasn't refused before the disk: $(grep "^REFUSED $bad" <<<"$log" || echo "no report for $bad")"
 done

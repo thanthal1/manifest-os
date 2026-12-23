@@ -55,9 +55,9 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
  "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF
     # A manifest that can't be installed must be refused with the disk still
-    # untouched: one that isn't there, and one that's only wrong once the
-    # answers are filled in. Both from a URL, which can't be checked sooner.
-    for bad in missing.json refused.json; do
+    # untouched: one that isn't there, one that's only wrong once the answers
+    # are filled in, and one that names a package that doesn't exist.
+    for bad in missing.json refused.json typo.json; do
         printf '{"disk": "%s", "manifest": "%s", "answers": {"wm": "swya"}}' "$disk" "$base/$bad" > /root/bad.json
         said="$(manifest-os provision --plan /root/bad.json --no-reboot 2>&1)" && refused=no || refused=yes
         [[ -z "$(blkid -p "$disk")" ]] && blank=yes || blank=no

@@ -84,9 +84,11 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     ensure_online(ctx)?;
     // The clock first: a manifest from a URL needs working HTTPS.
     fix_clock(ctx);
-    let manifest = prepare_manifest(plan)?;
+    let (manifest, loaded) = prepare_manifest(plan)?;
     choose_mirrors(ctx);
     ensure_keyring(ctx)?;
+    step("Looking up the setup's packages");
+    manifest::lookup::check(&loaded, ctx).context("the setup's packages can't all be installed")?;
     bedrock::precheck(ctx)?;
 
     // 2. The disk.
@@ -253,9 +255,10 @@ fn read_manifest(choice: &str) -> Result<String> {
 /// `manifest install` begins with. Changes nothing, so a dry run does it too:
 /// a front-end can dry-run a plan to learn whether it would be accepted.
 ///
-/// Returns the manifest with the choices in it. The answers stay apart, for
-/// the engine to fill in on the machine.
-fn prepare_manifest(plan: &InstallPlan) -> Result<String> {
+/// Returns the manifest with the choices in it, and what it comes to here with
+/// the answers filled in. The first is what gets installed: the answers stay
+/// apart, for the engine to fill in on the machine.
+fn prepare_manifest(plan: &InstallPlan) -> Result<(String, manifest::manifest::Manifest)> {
     step("Checking the manifest");
     let raw = read_manifest(&plan.manifest)?;
     let mut doc: serde_json::Value =
@@ -264,11 +267,11 @@ fn prepare_manifest(plan: &InstallPlan) -> Result<String> {
         println!("  · {note}");
     }
     let text = serde_json::to_string_pretty(&doc)?;
-    manifest::load::load(&text, &plan.answers, false)
-        .and_then(|loaded| manifest::install::check(&loaded.manifest))
+    let loaded = manifest::load::load(&text, &plan.answers, false)
+        .and_then(|loaded| manifest::install::check(&loaded.manifest).map(|()| loaded.manifest))
         .with_context(|| format!("the manifest ({}) can't be installed", plan.manifest))?;
     println!("  · the engine accepts it");
-    Ok(text)
+    Ok((text, loaded))
 }
 
 // ---------------------------------------------------------------------------
@@ -549,7 +552,8 @@ mod tests {
         // Only wrong once the account is in.
         let users = r#"{"schema_version":"1.0.0","users":{"name":"x"}}"#;
         assert!(try_it("d.json", users, r#","account":{"username":"ada","password":"pw"}"#).unwrap_err().contains("not a list"));
-        let good = try_it("e.json", asks, r#","answers":{"wm":"sway"},"hostname":"box""#).unwrap();
+        let (good, loaded) = try_it("e.json", asks, r#","answers":{"wm":"sway"},"hostname":"box""#).unwrap();
+        assert_eq!(loaded.desktop.as_deref(), Some("sway"));
         assert!(good.contains(r#""hostname": "box""#) && good.contains("{{wm}}"), "{good}");
         std::fs::remove_dir_all(&dir).unwrap();
     }

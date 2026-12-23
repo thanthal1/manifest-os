@@ -120,7 +120,7 @@ echoes it, in the log or in events.
 |---|---|
 | `--plan PATH` | The install plan. It can't be combined with a manifest argument, `--disk`, `--user`, `--password`, `--hostname` or `--answers`. |
 | `--events PATH` | Write progress events to this file or pipe: a FIFO, or `/dev/fd/N` for a pipe the front-end opened. |
-| `--dry-run` | Print every step without touching anything. It still checks the plan and the manifest, so a front-end can dry-run a plan to learn whether it would be accepted. |
+| `--dry-run` | Print every step without touching anything. It still checks the plan and the manifest, so a front-end can dry-run a plan to learn whether it would be accepted. It doesn't look the packages up, which a real install does before it touches the disk. |
 | `--no-reboot` | Don't reboot at the end. |
 
 The exit code is 0 on success and 1 on failure. The human-readable log goes to
