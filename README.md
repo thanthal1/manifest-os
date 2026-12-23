@@ -118,8 +118,7 @@ a sandbox with made-up disks, and checks that `provision` accepts the plan.
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
    Bedrock's boot menu setting, compressed swap, clock sync and SSD trimming so
    far): emergency recovery and System Snapshots, layered under every chosen
-   setup. Each needs engine changes first. Also the update repository, once
-   it's published: the steps are in [HANDOFF.md](HANDOFF.md#updates).
+   setup. Each needs engine changes first.
 2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in

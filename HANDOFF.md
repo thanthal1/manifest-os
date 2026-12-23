@@ -98,7 +98,7 @@ the installer only writing the field into the staged manifest:
 | `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
-| `configure_updates` | Done on `bedrock`, up to publishing: the engine is a package of its own, and `repos.custom` names the repository. See [Updates](#updates). |
+| `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
 | `stage_desktop_app` | a package from the Manifest OS repo, when System Snapshots is ported |
 | `enable_dual_boot` (os-prober) | a `boot` option |
 
@@ -127,20 +127,24 @@ The ISO carries one, built from the commit in `Cargo.lock`, and the installer
 installs that with pacman. Never put a loose copy in `/usr/local/bin`: it goes
 before the package's and never changes again.
 
-**Not published yet.** Until it is, an installed system updates everything
-except the engine. What's left:
+It comes from the release with the tag `repo` on `thanthal1/manifest`, which
+`assets/base.json` names under `repos.custom`, so every installed system has
+it. An install needs that address to answer, as it does Arch's mirrors.
+`manifest-os`'s own `repo` release is a different one: it serves `main`'s
+packages to the systems that have them.
 
-1. A signing key. `main`'s (`770823575E30BC11FC390790A61B8164C861A598`) is only
-   on the computer that made it. Use that one, or make another.
-2. In `manifest`: `packaging/build.sh DIR`, then `packaging/repo.sh KEY DIR`.
-3. Upload `DIR` to a release there with a fixed tag, `repo`, so the address
-   stays the same. Not to `manifest-os`'s release: that one still serves
-   `main`'s packages to the systems that have them.
-4. In `assets/base.json`, not before that release exists, or every install
-   fails: `"packages": ["manifest"]`, and under `repos.custom` the name
-   `manifest`, the server
-   `https://github.com/thanthal1/manifest/releases/download/repo` and the
-   public key.
+To publish a new version, in `manifest`, with everything committed and pushed:
+
+```bash
+packaging/build.sh dist/repo
+packaging/repo.sh C2676BE45A69FF26B26A17E94D12AD48AC7466E7 dist/repo
+packaging/publish.sh dist/repo
+```
+
+Empty `dist/repo` first, or the older packages go up again too. The key was
+made on 2026-12-23 and replaces `main`'s, which signs nothing here. The private
+half is never in a repository. If it's lost, installed systems need the new
+public key in their manifest before they can update the engine again.
 
 ### Found in Bedrock Linux, not sent upstream yet
 

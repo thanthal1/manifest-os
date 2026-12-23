@@ -547,8 +547,8 @@ desktops, each run downloads them again.
 Each of these gets its own section in this document when work on it starts.
 
 1. **The Manifest OS base manifest**, layered under every setup. Started:
-   `assets/base.json` has the branding (os-release, the logo). The update
-   repository is ready to be published (HANDOFF.md, "Updates"). Next: emergency
+   `assets/base.json` has the branding (os-release, the logo). The engine
+   updates from its own repository (HANDOFF.md, "Updates"). Next: emergency
    recovery and System Snapshots. Each one needs engine
    changes first. If D6 picks option 2, timezone, locale and keyboard live
    here.

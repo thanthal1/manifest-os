@@ -14,6 +14,16 @@
   "services": {
     "system": ["systemd-timesyncd", "fstrim.timer"]
   },
+  "repos": {
+    "custom": [
+      {
+        "name": "manifest",
+        "server": "https://github.com/thanthal1/manifest/releases/download/repo",
+        "key": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEayv05BYJKwYBBAHaRw8BAQdAb6bqxMQHB5voB4jETudjZeVoRE7bzsMjutOy\nmt47U+C0HG1hbmlmZXN0IHBhY2thZ2Ugc2lnbmluZyBrZXmIkAQTFgoAOBYhBMJn\na+Raaf8msmoX6U0SrUisdGbnBQJrK/TkAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4B\nAheAAAoJEE0SrUisdGbnrL4A/j2JYOuHU59pM1VrNZck6NetzDmhYMXDSMyyfIja\nolkOAQCBF68cCHSD3eFcHzxgY7IoarLuDgWaNGq7TW+WWv/QAg==\n=xQnE\n-----END PGP PUBLIC KEY BLOCK-----\n"
+      }
+    ]
+  },
+  "packages": ["manifest"],
   "bedrock": {
     "init": {
       "timeout": 0

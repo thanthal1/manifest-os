@@ -93,7 +93,10 @@ if ((build)); then
         sudo QUICK_ISO=1 "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
     else
         cp "$repo"/target/debug/{manifest,manifest-os} "$out/http/" # run.sh takes them
-        package="$("${engine:-$repo/../manifest}/packaging/build.sh" --binary "$out/http/manifest" "$out/http" 2>"$out/package.log")" ||
+        # Its version is the commit's that it was built from: the pinned one.
+        rev=HEAD
+        [[ -n $engine ]] || rev="$(sed -n 's|^source = "git+https://github.com/thanthal1/manifest?[^#]*#\(.*\)"|\1|p' "$repo/Cargo.lock" | head -n1)"
+        package="$(MANIFEST_REV="$rev" "${engine:-$repo/../manifest}/packaging/build.sh" --binary "$out/http/manifest" "$out/http" 2>"$out/package.log")" ||
             fail "couldn't package the engine: $(tail -n3 "$out/package.log")"
         basename "$package" >"$out/http/engine-package"
     fi
