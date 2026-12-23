@@ -1,0 +1,3 @@
+#!/bin/sh
+# Whether the internet is there.
+[ ! -e /tmp/offline ]

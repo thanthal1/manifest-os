@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+"""Stands in for `manifest-os provision`: keeps the plan it's given and reports
+an install's progress. /tmp/install says how it goes: `ok`, `warns`, `refused`
+(fails before the disk) or `breaks` (fails after it)."""
+import json
+import os
+import shutil
+import sys
+import time
+
+args = sys.argv[1:]
+if args[:1] != ["provision"] or "--no-reboot" not in args:
+    sys.exit(f"stand-in: didn't expect {args}")
+plan = args[args.index("--plan") + 1]
+mode = oct(os.stat(plan).st_mode & 0o777)
+n = sum(f.startswith("plan-") for f in os.listdir("/out")) + 1
+shutil.copyfile(plan, f"/out/plan-{n}.json")
+with open("/tmp/plan-mode", "w") as f:
+    f.write(mode)
+how = open("/tmp/install").read().strip()
+events = open(args[args.index("--events") + 1], "a")
+
+
+def say(event, **more):
+    print(json.dumps({"event": event, **more, "at": time.time()}), file=events, flush=True)
+
+
+titles = ["Checking this computer", "Preparing the disk", "Installing the base system", "Applying your setup",
+          "Converting to Bedrock Linux", "Finishing"]
+say("started", disk="/dev/pretend", manifest="x", firmware="uefi", dry_run=False, stages=titles)
+stop = {"refused": 1, "breaks": 3}.get(how)
+for i, title in enumerate(titles, 1):
+    say("stage", index=i, total=len(titles), title=title)
+    say("step", title=f"Pretending, part {i}")
+    print(f"log line {i}", flush=True)
+    time.sleep(0.4)
+    if i == stop:
+        print("error: it went wrong on purpose", flush=True)
+        say("failed", message="It went wrong on purpose")
+        sys.exit(1)
+if how == "warns":
+    say("warning", message="Bedrock kept its own settings. Set them in /bedrock/etc/bedrock.conf")
+say("finished", reboot=False)

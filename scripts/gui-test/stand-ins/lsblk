@@ -1,0 +1,12 @@
+#!/bin/sh
+# Made-up disks, or none.
+[ -e /tmp/no-disks ] && { echo '{"blockdevices":[]}'; exit; }
+cat <<'JSON'
+{"blockdevices":[
+{"path":"/dev/pretend0","pkname":null,"type":"disk","size":512110190592,"model":"Pretend NVMe","tran":"nvme","rm":false,"ro":false,"fstype":null,"label":null,"partlabel":null,"mountpoints":[null]},
+{"path":"/dev/pretend0p1","pkname":"/dev/pretend0","type":"part","size":272629760,"model":null,"tran":"nvme","rm":false,"ro":false,"fstype":"vfat","label":"SYSTEM","partlabel":"EFI system partition","mountpoints":[null]},
+{"path":"/dev/pretend0p2","pkname":"/dev/pretend0","type":"part","size":511000000000,"model":null,"tran":"nvme","rm":false,"ro":false,"fstype":"ntfs","label":"Windows","partlabel":"Basic data partition","mountpoints":[null]},
+{"path":"/dev/pretend1","pkname":null,"type":"disk","size":256060514304,"model":"Pretend SSD","tran":"sata","rm":false,"ro":false,"fstype":null,"label":null,"partlabel":null,"mountpoints":[null]},
+{"path":"/dev/pretend2","pkname":null,"type":"disk","size":8000000000,"model":"Pretend Stick","tran":"usb","rm":true,"ro":false,"fstype":null,"label":null,"partlabel":null,"mountpoints":[null]}
+]}
+JSON

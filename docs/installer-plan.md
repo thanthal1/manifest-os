@@ -19,7 +19,7 @@ Three documents sit beside this one:
 |---|---|
 | `manifest-os provision --plan --events` | Done. It installs from a plan and reports six fixed stages, with steps and timestamps. |
 | Engine `describe::summary`, `survey::questions`, `survey::check_answers`, `manifest describe` | Done. |
-| `manifest-gui` | Installs, from welcome to done: network, setup, questions, disk (with encryption, swap, a separate `/home` and a filesystem), account, review, progress. It opens on the live ISO's first console in `cage`. Nothing tests it automatically yet (D11). |
+| `manifest-gui` | Installs, from welcome to done: network, setup, questions, disk (with encryption, swap, a separate `/home` and a filesystem), account, review, progress. It opens on the live ISO's first console in `cage`. `scripts/gui-test.py` tests it (D11). |
 | Storage | Done, except RAID1 and installing alongside another system. |
 | VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS, and for each disk layout. An install takes about 90 seconds. `scripts/desktop-test.py` then tries an installed desktop. |
 | VM screenshots (`scripts/vm-screenshot.sh`) | Works. It boots the ISO, presses keys through QEMU's monitor and saves screenshots. |
@@ -379,6 +379,12 @@ it's FAT. Each copy is a `log_saved` event. The failed page says where the
 log went and has a button to save it to a stick plugged in afterwards.
 
 ### D11. How tests drive the GUI
+
+Now: options 2 and 3 together. `scripts/gui-test.py` runs the installer in a
+sandbox on this machine, in `cage` without a screen, finds controls over AT-SPI
+and uses them with a virtual mouse and keyboard. A stand-in for `manifest-os`
+keeps the plan, which the real one must accept in a dry run. An install from the
+live ISO's own installer, in a VM, isn't automated yet.
 
 1. **Keys through QEMU's monitor.** That's what `vm-screenshot.sh` does now.
    Simple, but a change in the page layout breaks the key sequence.

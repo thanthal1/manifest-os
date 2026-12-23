@@ -169,6 +169,18 @@ fn heading(title: &str, sentence: &str) -> gtk::Box {
     b
 }
 
+/// A row holding a number. Not an `adw::SpinRow`: as of libadwaita 1.10 that
+/// one is missing from what a screen reader is given.
+fn number_row(title: &str, subtitle: &str, min: f64, max: f64, step: f64) -> (adw::ActionRow, gtk::SpinButton) {
+    let row = adw::ActionRow::builder().title(glib::markup_escape_text(title)).subtitle(glib::markup_escape_text(subtitle)).build();
+    let number = gtk::SpinButton::with_range(min, max, step);
+    number.set_valign(gtk::Align::Center);
+    number.update_property(&[gtk::accessible::Property::Label(title)]);
+    row.add_suffix(&number);
+    row.set_activatable_widget(Some(&number));
+    (row, number)
+}
+
 fn pill(label: &str, suggested: bool) -> gtk::Button {
     let b = gtk::Button::builder().label(label).halign(gtk::Align::Center).build();
     b.add_css_class("pill");
@@ -861,20 +873,17 @@ fn question_row(q: &Question, changed: Rc<dyn Fn(Change)>) -> Item {
             } && q.min.is_none_or(|m| m.fract() == 0.0)
                 && q.max.is_none_or(|m| m.fract() == 0.0);
             let (min, max) = (q.min.unwrap_or(-1e9), q.max.unwrap_or(1e9));
-            let r = adw::SpinRow::with_range(min, max, if whole { 1.0 } else { 0.1 });
-            r.set_title(&title);
-            r.set_subtitle(&subtitle);
+            let (row, r) = number_row(&q.label, description.as_deref().unwrap_or_default(), min, max, if whole { 1.0 } else { 0.1 });
             r.set_digits(if whole { 0 } else { 2 });
             let start = default_text.as_ref().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0);
             r.set_value(start.clamp(min, max));
             let c = changed.clone();
             r.connect_value_notify(move |_| c(Change::Edited));
-            let r2 = r.clone();
             let value = move || {
-                let v = r2.value();
+                let v = r.value();
                 Some(if whole { Value::from(v.round() as i64) } else { serde_json::Number::from_f64(v).map(Value::Number)? })
             };
-            (r.upcast(), false, Box::new(value))
+            (row.upcast(), false, Box::new(value))
         }
         "color" => {
             let r = adw::ActionRow::builder().title(title).subtitle(subtitle).build();
@@ -1035,9 +1044,9 @@ struct LayoutRows {
     passphrase: adw::PasswordEntryRow,
     confirm: adw::PasswordEntryRow,
     home: adw::ExpanderRow,
-    root_size: adw::SpinRow,
+    root_size: gtk::SpinButton,
     swap: adw::ExpanderRow,
-    swap_size: adw::SpinRow,
+    swap_size: gtk::SpinButton,
     filesystem: adw::ComboRow,
     filesystems: Vec<Filesystem>,
     /// The sizes last filled in for the chosen disk, for the system and swap.
@@ -1055,11 +1064,10 @@ impl LayoutRows {
                 .expanded(on)
                 .build()
         };
-        let size = |title: &str, value: u32, min: u32| {
-            let row = adw::SpinRow::with_range(f64::from(min), 100_000.0, 1.0);
-            row.set_title(title);
-            row.set_value(f64::from(value));
-            row
+        let size = |title: &str, subtitle: &str, value: u32, min: u32| {
+            let (row, number) = number_row(title, subtitle, f64::from(min), 100_000.0, 1.0);
+            number.set_value(f64::from(value));
+            (row, number)
         };
         let encrypt = option(
             "Encrypt the disk",
@@ -1077,13 +1085,13 @@ impl LayoutRows {
         encrypt.add_row(&forget);
 
         let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", from.root_gb.is_some());
-        let root_size = size("Size of the system, in GB", from.root_gb.unwrap_or(80), storage::MIN_ROOT_GB);
-        root_size.set_subtitle("/home gets the rest of the disk");
-        home.add_row(&root_size);
+        let (root_row, root_size) =
+            size("Size of the system, in GB", "/home gets the rest of the disk", from.root_gb.unwrap_or(80), storage::MIN_ROOT_GB);
+        home.add_row(&root_row);
 
         let swap = option("Swap partition", "More room when memory runs out. Compressed swap in memory is always on", from.swap_gb.is_some());
-        let swap_size = size("Size, in GB", from.swap_gb.unwrap_or(8), 1);
-        swap.add_row(&swap_size);
+        let (swap_row, swap_size) = size("Size of the swap partition, in GB", "", from.swap_gb.unwrap_or(8), 1);
+        swap.add_row(&swap_row);
 
         // btrfs needs UEFI (see manifest_os::storage), so BIOS isn't offered it.
         let mut filesystems = vec![Filesystem::Ext4];

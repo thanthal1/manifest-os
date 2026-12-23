@@ -104,6 +104,12 @@ scripts/vm-test.sh --keep --manifest ../manifest/examples/sway-pro.json
 scripts/desktop-test.py audit-results/vm-test-<time>-uefi sway
 ```
 
+**Done — the graphical installer's test** ([`scripts/gui-test.py`](scripts/gui-test.py)):
+in under a minute and with nothing on this computer at risk, it uses the real
+installer with a mouse and a keyboard: every page and kind of question, each
+bundled setup, mistakes, no network, no disk, and installs that fail. It runs in
+a sandbox with made-up disks, and checks that `provision` accepts the plan.
+
 **Next, in order:**
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and

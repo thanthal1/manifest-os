@@ -1,0 +1,366 @@
+"""The tests scripts/gui-test.py runs, each in a sandbox of its own."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, "/test")
+from drive import Atspi, Failed, Installer  # noqa: E402
+
+PASSWORD = "Correct-horse 7"
+# Every kind of question, and one that's only asked after another.
+QUESTIONS = {
+    "schema_version": "1.0.0",
+    "meta": {"name": "Every Question", "description": "Asks one of everything."},
+    "desktop": "sway",
+    "system": {"hostname": "asked"},
+    "packages": ["htop"],
+    "survey": [
+        {"id": "nick", "type": "text", "label": "Nickname", "required": True, "pattern": "^[a-z]+$", "section": "About you"},
+        {"id": "shade", "type": "select", "label": "Favourite colour", "options": ["red", "green", "blue"], "default": "red",
+         "section": "About you"},
+        {"id": "volume", "type": "number", "label": "Volume", "min": 0, "max": 100, "default": 40, "section": "About you"},
+        {"id": "extras", "type": "multiselect", "label": "Extras", "options": ["music", "video", "code"], "default": ["code"],
+         "section": "Software"},
+        {"id": "gaming", "type": "boolean", "label": "Games", "default": False, "section": "Software"},
+        {"id": "launcher", "type": "select", "label": "Game launcher", "options": ["steam", "lutris"], "default": "steam",
+         "section": "Software", "when": {"gaming": True}},
+        {"id": "token", "type": "secret", "label": "Access token", "section": "Software"},
+    ],
+}
+
+
+def same(what, got, wanted):
+    if got != wanted:
+        raise Failed(f"{what}: got {got!r}, wanted {wanted!r}")
+
+
+def install_goes(how):
+    Path("/tmp/install").write_text(how)
+
+
+def plan(n=1):
+    return json.loads(Path(f"/out/plan-{n}.json").read_text())
+
+
+def accepted(n=1):
+    """The real installer must take the plan, and only a dry run is asked of it."""
+    p = subprocess.run(["/built/manifest-os", "provision", "--plan", f"/out/plan-{n}.json", "--dry-run", "--no-reboot"],
+                       capture_output=True, text=True, timeout=30)
+    Path("/out/dry-run.log").write_text(p.stdout + p.stderr)
+    if p.returncode:
+        raise Failed("provision refuses the plan: " + (p.stderr.strip().splitlines() or ["(it didn't say why)"])[-1])
+
+
+def fill_account(gui, name="Ada Lovelace"):
+    gui.page("Your account")
+    gui.fill("Full name", name)
+    gui.fill("Password", PASSWORD)
+    gui.fill("Confirm password", PASSWORD)
+
+
+def to_review(gui, setup, disk="Pretend SSD"):
+    """The short way through: every page as it comes."""
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", setup)
+    gui.page("Questions")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.disk(disk)
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+
+
+def everything(gui):
+    """Every choice there is, changed from what it starts as."""
+    install_goes("warns")
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.shot("setups")
+    gui.click("list item", "Every Question")
+    gui.page("Questions")
+    gui.fill("Nickname", "ada")
+    gui.choose("Favourite colour", 2)
+    gui.fill("Volume", "75")
+    gui.switch("music")
+    gui.switch("code")
+    if gui.all("combo box", "Game launcher"):
+        raise Failed("the launcher is asked for before games are switched on")
+    gui.switch("Games")
+    gui.choose("Game launcher", 1)
+    gui.fill("Access token", "s3cret-token")
+    gui.shot("questions")
+    gui.button("Continue")
+
+    gui.page("Choose a disk")
+    gui.disk("Pretend NVMe")
+    gui.says("Everything on Pretend NVMe (512 GB) will be erased.")
+    gui.expand("Encrypt the disk")
+    gui.fill("Passphrase", "open sesame now")
+    gui.fill("Confirm passphrase", "open sesame now")
+    gui.expand("Separate /home")
+    gui.fill("Size of the system, in GB", "100")
+    gui.expand("Swap partition")
+    gui.fill("Size of the swap partition, in GB", "16")
+    gui.choose("Filesystem", 1)
+    gui.shot("disk")
+    gui.button("Continue")
+
+    fill_account(gui)
+    gui.shot("account")
+    gui.button("Continue")
+
+    gui.page("Review")
+    gui.shot("review")
+    gui.button("The manifest that will be installed")
+    time.sleep(0.5)
+    gui.shot("review-manifest")
+    shown = gui.everything_said()
+    for text in "Every Question", "Pretend NVMe", "Ada Lovelace", "Username ada", "blue", "lutris", "75":
+        if text not in shown:
+            raise Failed(f"the review doesn't mention “{text}”")
+    for secret in PASSWORD, "s3cret-token", "open sesame now":
+        if secret in shown:
+            raise Failed("the review shows a password")
+    gui.erase()
+    gui.page("Installing")
+    gui.shot("installing")
+    gui.page("Installed")
+    gui.says("Bedrock kept its own settings")
+    gui.shot("done")
+
+    got = plan()
+    answers = got.pop("answers")
+    same("the plan", got, {
+        "disk": "/dev/pretend0",
+        "storage": {"filesystem": "btrfs", "passphrase": "open sesame now", "root_gb": 100, "swap_gb": 16},
+        "manifest": "/tmp/setups/every-question.json",
+        "account": {"username": "ada", "password": PASSWORD, "full_name": "Ada Lovelace"},
+        "hostname": "asked",
+    })
+    same("the answers", {k: v for k, v in answers.items() if not k.startswith("system.")}, {
+        "nick": "ada", "shade": "blue", "volume": 75, "extras": ["music"], "gaming": True, "launcher": "lutris",
+        "token": "s3cret-token"})
+    same("who can read the plan", Path("/tmp/plan-mode").read_text(), "0o600")
+    if Path("/run/manifest-os/plan.json").exists():
+        raise Failed("the plan, with its password, was left behind")
+    accepted()
+    gui.button("Restart")
+    gui.wait_for("a restart", lambda: "systemctl reboot" in asked_for())
+
+
+def asked_for():
+    f = Path("/out/asked-for.txt")
+    return f.read_text() if f.exists() else ""
+
+
+def mistakes(gui):
+    """What's wrong is said, nothing goes on until it's put right, and going
+    back keeps what was typed."""
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", "Every Question")
+    gui.page("Questions")
+    gui.button("Continue")
+    gui.says("Some answers need another look.")
+    gui.shot("nickname-missing")
+    gui.fill("Nickname", "Ada 1")
+    gui.button("Continue")
+    gui.page("Questions")
+    gui.fill("Nickname", "ada")
+    gui.button("Continue")
+
+    gui.page("Choose a disk")
+    if gui.usable(gui.one("button", "Continue")):
+        raise Failed("Continue works before a disk is chosen")
+    if gui.usable(gui.one("list item", gui.disk_name("Pretend Stick"))):
+        raise Failed("a disk that's too small can be chosen")
+    gui.disk("Pretend SSD")
+    gui.expand("Encrypt the disk")
+    gui.fill("Passphrase", "short")
+    gui.button("Continue")
+    gui.says("Use at least 8 characters")
+    gui.fill("Passphrase", "long enough")
+    gui.fill("Confirm passphrase", "long enouhg")
+    gui.button("Continue")
+    gui.says("The passphrases don't match.")
+    gui.shot("passphrases")
+    gui.fill("Confirm passphrase", "long enough")
+    gui.button("Continue")
+
+    gui.page("Your account")
+    gui.button("Continue")
+    gui.shot("no-username")
+    gui.page("Your account")
+    gui.fill("Full name", "Ada Lovelace")
+    gui.button("Continue")
+    gui.says("Choose a password.")
+    gui.fill("Password", PASSWORD)
+    gui.fill("Confirm password", "something else")
+    gui.button("Continue")
+    gui.says("The passwords don't match.")
+    gui.fill("Confirm password", PASSWORD)
+    gui.fill("Username", "root")
+    gui.button("Continue")
+    gui.page("Your account")
+    gui.shot("username-root")
+    gui.fill("Username", "countess")
+    gui.fill("Computer name", "not a name")
+    gui.button("Continue")
+    gui.page("Your account")
+    gui.fill("Computer name", "engine")
+    gui.button("Continue")
+    gui.page("Review")
+
+    gui.button("Back")
+    gui.page("Your account")
+    same("the username after going back", gui.typed(gui.field("Username")), "countess")
+    gui.button("Continue")
+    gui.page("Review")
+    install_goes("ok")
+    gui.erase()
+    gui.page("Installed")
+    got = plan()
+    same("the username", got["account"]["username"], "countess")
+    same("the computer's name", got["hostname"], "engine")
+    same("the disk", (got["disk"], got["storage"]), ("/dev/pretend1", {"filesystem": "ext4", "passphrase": "long enough"}))
+    accepted()
+
+
+def offline(gui):
+    Path("/tmp/offline").touch()
+    gui.button("Install Manifest OS")
+    gui.page("Connect to the internet")
+    gui.says("Plug in an Ethernet cable")
+    gui.shot("offline")
+    gui.button("Try again")
+    gui.says("Still no connection.")
+    Path("/tmp/offline").unlink()
+    gui.button("Try again")
+    gui.page("Choose a setup")
+
+
+def failures(gui):
+    """An install that fails says whether the disk was touched, and can be
+    tried again."""
+    install_goes("refused")
+    to_review_every_question(gui)
+    gui.erase()
+    gui.page("Not installed")
+    gui.says("It went wrong on purpose")
+    gui.says("Nothing on the disk was changed.")
+    gui.shot("before-the-disk")
+    install_goes("breaks")
+    gui.button("Try again")
+    gui.page("Review")
+    gui.erase()
+    gui.page("Not installed")
+    gui.says("The disk may be partly written.")
+    gui.shot("after-the-disk")
+    install_goes("ok")
+    gui.button("Try again")
+    gui.page("Review")
+    gui.erase()
+    gui.page("Installed")
+    same("the plan of the third try", plan(3), plan(1))
+    if "systemctl reboot" in asked_for():
+        raise Failed("it restarted without being asked")
+
+
+def to_review_every_question(gui):
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", "Every Question")
+    gui.page("Questions")
+    gui.fill("Nickname", "ada")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.disk("Pretend SSD")
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+
+
+def no_disk(gui):
+    Path("/tmp/no-disks").touch()
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", "Every Question")
+    gui.page("Questions")
+    gui.fill("Nickname", "ada")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.says("No disks found")
+    if gui.usable(gui.one("button", "Continue")):
+        raise Failed("Continue works with no disk")
+    gui.shot("none")
+    Path("/tmp/no-disks").unlink()
+    gui.button("Look for disks again")
+    gui.disk("Pretend SSD")
+    gui.button("Continue")
+    gui.page("Your account")
+
+
+def setup(gui, stem):
+    """A bundled setup, with every answer as it comes."""
+    install_goes("ok")
+    file = Path(f"/tmp/setups/{stem}.json")
+    title = json.loads(file.read_text())["meta"]["name"]
+    to_review(gui, title)
+    gui.shot("review")
+    gui.erase()
+    gui.page("Installed")
+    got = plan()
+    same("the manifest", got["manifest"], str(file))
+    same("the disk", got["disk"], "/dev/pretend1")
+    accepted()
+
+
+def main(name):
+    # Everything the installer reads: the bundled setups, and one that asks
+    # one of every question.
+    shutil.copytree("/bundled", "/tmp/setups", ignore=lambda d, names: [n for n in names if not n.endswith(".json")])
+    Path("/tmp/setups/every-question.json").write_text(json.dumps(QUESTIONS))
+    settings = Path("/tmp/.config/gtk-4.0/settings.ini")
+    settings.parent.mkdir(parents=True)
+    settings.write_text("[Settings]\ngtk-enable-animations=false\n")
+    # The accessibility bus, before the installer looks for it.
+    Atspi.get_desktop(0).get_child_count()
+    env = {**os.environ, "MANIFEST_OS_EXAMPLES": "/tmp/setups", "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1",
+           "WLR_RENDERER": "pixman", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo", "GDK_DEBUG": "no-portals",
+           "GIO_USE_VFS": "local", "LD_LIBRARY_PATH": "/tools/usr/lib"}
+    with open("/out/installer.log", "w") as log:
+        cage = subprocess.Popen(["cage", "--", "/built/manifest-gui"], env=env, stdout=log, stderr=log)
+    os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+    gui = None
+    try:
+        gui = Installer("/out")
+        if name.startswith("setup:"):
+            setup(gui, name.removeprefix("setup:"))
+        else:
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk}[name](gui)
+        if cage.poll() is not None:
+            raise Failed("the installer closed by itself")
+        said = "ok"
+    except Exception as e:
+        traceback.print_exc()
+        said = str(e) or repr(e)
+        if gui:
+            try:
+                gui.shot("FAILED")
+                gui.dump()
+            except Exception:
+                traceback.print_exc()
+    Path("/out/result.txt").write_text(said + "\n")
+    cage.kill()
+
+
+main(sys.argv[1])
