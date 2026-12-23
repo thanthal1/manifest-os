@@ -6,7 +6,8 @@
 
 > **On the `bedrock` branch:** this file still maps `main`, the working
 > Arch-based release, because that's what the rewrite ports from. The rewrite's
-> own status is in [README.md](README.md#where-the-rewrite-is). The engine gaps
+> own status is in [README.md](README.md#where-the-rewrite-is), and its plan in
+> [docs/installer-plan.md](docs/installer-plan.md). The engine gaps
 > it has found are below, under [Engine gaps found by the
 > rewrite](#engine-gaps-found-by-the-rewrite).
 
@@ -65,6 +66,23 @@ account and bootloader into the staged manifest before `manifest install` runs.
 **The test for any change here:** could a manifest say this? If yes, it goes
 into the engine first, and this repo picks it up with `cargo update -p manifest`.
 
+### One manifest per system
+
+A system has one manifest: the last one applied. The engine keeps it in its
+history (`/var/lib/manifest-os/history`, root only, passwords blanked), and
+`manifest current` prints it. `diff`, `rollback`, `sync`, `strata add` and
+`manifest bedrock` all start from it. Nothing else on the system is *the*
+manifest, and nothing new should become it:
+
+| File | What it is |
+|---|---|
+| `/var/lib/manifest-os/history` | **The manifest**, and every one before it. |
+| `/etc/manifest-os/system.json` | A view: a capture of what the machine has now, refreshed after every package change. It can't see files, themes or keybindings. Good for comparing, never for rebuilding. |
+| `/etc/manifest-install.json` | Gone on `bedrock`. `main` leaves the staged manifest there and its Settings app reads it, so porting that app means moving it to `manifest current`. |
+
+System Snapshots has to be built on this when it's ported: a snapshot is an
+entry in the history, not a file of its own.
+
 ### Known drift: installer steps that should be manifest fields
 
 These `installer.rs` steps run after `manifest install` and set up the installed
@@ -95,7 +113,6 @@ not worked around here.
 |---|---|---|
 | **Dotfiles go to whoever runs the engine.** `dotfiles` are cloned and placed in the home of the account running it. | On a disk install that's the temporary `installer` account, so the person never gets them. No bundled setup uses `dotfiles`. | Place them in the main user's home and as that user, as `files` and `snippets` do. |
 | **Strata on Bedrock.** The engine's `strata` block builds its own chroots under `/strata`. | A manifest with `strata` on a Bedrock install gets the engine's chroots beside Bedrock's strata. | A Bedrock backend for `strata` that uses `brl fetch` and Bedrock's strata. |
-| **Secrets in the manifest.** The account password travels inside the staged manifest. | The staged manifest is `root:installer 0640` during the install and the password is blanked afterwards. | A user `password` that can come from a survey `secret` (kept only in the answers file, which is deleted). |
 
 ## Repo layout
 

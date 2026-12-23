@@ -52,12 +52,16 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
 
 ## Where the rewrite is
 
-**Done — the skeleton** ([`src/installer.rs`](src/installer.rs),
-[`src/bedrock.rs`](src/bedrock.rs), [`src/plan.rs`](src/plan.rs)):
+**Done — the installer** ([`src/installer.rs`](src/installer.rs),
+[`src/storage.rs`](src/storage.rs), [`src/bedrock.rs`](src/bedrock.rs),
+[`src/plan.rs`](src/plan.rs)):
 
-- one front-end, `manifest-os provision`, and an install plan that is only a
-  disk and a manifest
-- erase-disk installs: an ESP plus an ext4 root (UEFI), or one ext4 root (BIOS)
+- two front-ends, the graphical installer and `manifest-os provision`, and one
+  install plan: a disk, a manifest and the person's choices
+- the finished manifest, choices and answers included, is checked by the
+  engine before the disk is touched, wherever it came from
+- erase-disk installs on UEFI and BIOS: ext4, btrfs or XFS, with encryption, a
+  separate `/home` and a swap partition if wanted
 - `pacstrap` a minimal Arch, then write the account, hostname and a default GRUB
   bootloader **into the manifest** and run `manifest install`
 - the Bedrock hijack (pinned release, checksum-checked at ISO build time), then
@@ -80,6 +84,7 @@ mirrors since the ISO was built. That cut the base system from 9 minutes or more
 to under 30 seconds, and it spares the mirrors.
 
 ```bash
+scripts/cache-packages.py       # once, on a good network: fetch what every setup installs
 scripts/vm-test.sh              # build everything, test on UEFI
 scripts/vm-test.sh --no-build   # reuse the last ISO
 scripts/vm-test.sh --bios       # legacy BIOS

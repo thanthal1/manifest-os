@@ -1753,6 +1753,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
     let mut current = 0usize;
     let mut tail = String::new();
     let mut saved: Vec<(String, String)> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let (nav, setup, disk) = (nav.clone(), setup.to_string(), choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default());
     glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         let secs = began.elapsed().as_secs();
@@ -1786,6 +1787,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                             s.row.set_subtitle(e["title"].as_str().unwrap_or_default());
                         }
                     }
+                    "warning" => warnings.push(e["message"].as_str().unwrap_or_default().to_string()),
                     "log_saved" => {
                         let (path, place) = (e["path"].as_str().unwrap_or_default(), e["place"].as_str().unwrap_or_default());
                         saved.push((place.to_string(), path.to_string()));
@@ -1808,7 +1810,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                     let _ = std::fs::remove_file(PLAN_FILE);
                     let touched = current >= 2;
                     let next = match outcome.take() {
-                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup),
+                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &warnings),
                         Some(Outcome::Failed(message)) => {
                             failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &disk, touched))
                         }
@@ -1851,7 +1853,8 @@ fn last_lines(text: &str, n: usize) -> String {
 // Done, or failed
 // ---------------------------------------------------------------------------
 
-fn done_page(setup: &str) -> adw::NavigationPage {
+/// `warnings` are what the install carried on without, each saying what to do.
+fn done_page(setup: &str, warnings: &[String]) -> adw::NavigationPage {
     let restart = pill("Restart", true);
     restart.connect_clicked(|b| {
         b.set_sensitive(false);
@@ -1863,8 +1866,20 @@ fn done_page(setup: &str) -> adw::NavigationPage {
         .description(glib::markup_escape_text(&format!(
             "Remove the installation media, then restart to start using {setup}. The install log is kept in /var/log/manifest-install.log."
         )))
-        .child(&restart)
         .build();
+    let below = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    if !warnings.is_empty() {
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+        list.add_css_class("boxed-list");
+        for w in warnings {
+            let row = adw::ActionRow::builder().title(w).use_markup(false).title_selectable(true).build();
+            row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+            list.append(&row);
+        }
+        below.append(&list);
+    }
+    below.append(&restart);
+    status.set_child(Some(&below));
     let parts = page_parts("Installed", "done", &status);
     parts.page.set_can_pop(false);
     parts.header.set_show_back_button(false);

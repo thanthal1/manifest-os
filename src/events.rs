@@ -36,10 +36,13 @@ pub enum Event<'a> {
     /// A step began inside the current stage: the same titles the log shows in
     /// brackets.
     Step { title: &'a str },
-    /// The install finished. `reboot` is true when the machine reboots next.
+    /// Something went wrong that the install carried on without. `message` says
+    /// what, and what the person can do about it.
+    Warning { message: &'a str },
     /// The install log was copied to `path`: onto the installed system
     /// (`target`), or a USB stick (`usb`).
     LogSaved { path: &'a str, place: &'a str },
+    /// The install finished. `reboot` is true when the machine reboots next.
     Finished { reboot: bool },
     /// The install stopped. `message` is the error, as the log shows it.
     Failed { message: &'a str },
@@ -95,6 +98,14 @@ pub fn step(title: &str) {
     println!("\n[{title}]");
     let _ = std::io::stdout().flush();
     emit(&Event::Step { title });
+}
+
+/// Something went wrong that doesn't stop the install: say so in the log, and
+/// to the front-end, which shows it when the install ends.
+pub fn warn(message: &str) {
+    println!("  · warning: {message}");
+    let _ = std::io::stdout().flush();
+    emit(&Event::Warning { message });
 }
 
 #[cfg(test)]

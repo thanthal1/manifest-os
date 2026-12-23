@@ -19,8 +19,9 @@ Three documents sit beside this one:
 |---|---|
 | `manifest-os provision --plan --events` | Done. It installs from a plan and reports six fixed stages, with steps and timestamps. |
 | Engine `describe::summary`, `survey::questions`, `survey::check_answers`, `manifest describe` | Done. |
-| `manifest-gui` | Started. It has the welcome page and the setup list, and opens on the live ISO's first console in `cage`. |
-| VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS. An install takes about 90 seconds and downloads under 9 MiB. |
+| `manifest-gui` | Installs, from welcome to done: network, setup, questions, disk (with encryption, swap, a separate `/home` and a filesystem), account, review, progress. It opens on the live ISO's first console in `cage`. Nothing tests it automatically yet (D11). |
+| Storage | Done, except RAID1 and installing alongside another system. |
+| VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS, and for each disk layout. An install takes about 90 seconds. |
 | VM screenshots (`scripts/vm-screenshot.sh`) | Works. It boots the ISO, presses keys through QEMU's monitor and saves screenshots. |
 
 The rules still hold, and every section below follows from them:
@@ -331,8 +332,7 @@ lets rescue and emergency mode open a root shell without a password
    the account and the hostname are applied to it afterwards.
 2. **The manifest as it will be installed**, with answers, the account and
    the hostname already applied. That's what single-source-of-truth asks for,
-   since this is the manifest the system will keep as
-   `/etc/manifest-os/system.json`. It needs the result from the engine: a
+   since this is the manifest the system will keep. It needs the result from the engine: a
    function or a `manifest render FILE --answers …` that returns the
    resolved manifest. It also needs the installer's personalization to move
    into the engine (the primary-user gap) or to be callable without
@@ -435,17 +435,17 @@ name out in paths and owners. It can't fix a name spelled out in a hook.
 
 ### 2.3 Secrets in the manifest
 
-The account password sits in the staged manifest during the install and is
-blanked afterwards.
+Done. The manifest with the account's password in it, and the survey's
+answers, wait for the engine in `/run/manifest-os-stage`: the live system's
+memory, which `arch-chroot` shows the new root. They're never written to the
+new disk, so a failed install can't leave them there, and they're deleted
+whether it worked or not. The engine sets the password over `chpasswd`'s stdin
+and blanks it in what it records. The VM test searches the new disk for it.
 
-1. **A password from a survey `secret`.** `users[].password` refers to a
-   secret answer (`"{{secret:password}}"`). Secrets are kept only in the
-   answers file, which is deleted after the install.
-2. **Hashed before it reaches the engine.** The plan carries a crypt(3) hash,
-   and the manifest only ever holds the hash. A hash in the saved manifest is
-   less dangerous than plain text, but it still shouldn't sit in a file that
-   may be shared.
-3. **Both.** The secret comes in through a survey answer and is stored hashed.
+A password as a survey `secret` or a hash wasn't needed for this: the first
+would only have moved it to the answers file. A `secret` answer used somewhere
+else in a manifest, in a `files` entry say, is still recorded in the history
+with it, which only root can read.
 
 ### 2.4 Strata on Bedrock
 
@@ -587,6 +587,5 @@ Each step ends with the VM test passing and a commit.
    `main`'s `installer.rs` (`setup_raid1`, `carve_alongside`,
    `shrink_filesystem`), not its manifest work (`install_nvidia_driver`,
    `install_printing`, `configure_autologin`).
-9. **Bedrock's settings** (2.1), the most visible gap: every first boot waits
-   on it.
+9. **Bedrock's settings** (2.1). Done: the `bedrock` block.
 10. Part 4, in its order.

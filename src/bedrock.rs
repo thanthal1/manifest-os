@@ -23,7 +23,7 @@
 //! Bedrock's userland is GPL-2.0. Manifest OS never vendors it: the ISO build
 //! downloads the pinned release script ([`VERSION`]) and the installer runs it.
 
-use crate::events::step;
+use crate::events::{self, step};
 use anyhow::{bail, Context, Result};
 use manifest::exec::Ctx;
 use std::path::Path;
@@ -79,7 +79,7 @@ pub fn hijack(ctx: &Ctx) -> Result<()> {
     // engine has the parts that were waiting: Bedrock's settings and its name.
     // Without them the system still boots, so this can't fail the install.
     if let Err(e) = ctx.shell("arch-chroot /mnt manifest bedrock", true) {
-        println!("  · warning: Bedrock keeps its default settings ({e:#}); `sudo manifest bedrock` on the new system applies them");
+        events::warn(&format!("Bedrock Linux kept its default settings. Run `sudo manifest bedrock` on the new system to apply yours. ({e:#})"));
     }
     Ok(())
 }

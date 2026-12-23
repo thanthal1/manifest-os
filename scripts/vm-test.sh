@@ -22,8 +22,9 @@
 #                   --storage '{"passphrase":"unlock this disk","swap_gb":2}'
 #   --engine DIR    build with the engine in DIR instead of the pinned one, to
 #                   test an engine change before pushing it
-#   --fresh         download every package. Otherwise those from earlier runs
-#                   are reused, from audit-results/pkg-cache
+#   --fresh         download every package. Otherwise they come from
+#                   audit-results/pkg-cache, which keeps those of earlier runs
+#                   and which scripts/cache-packages.py fills ahead of time
 #   --keep          keep the VM disk image afterwards; open it with scripts/vm-open.sh
 #
 # Results, serial logs and (with --keep) the disk go to
@@ -49,7 +50,7 @@ while (($#)); do
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -182,6 +183,8 @@ if test != setup:
     setup.setdefault("services", {}).setdefault("system", []).extend(test["services"]["system"])
 json.dump(setup, open(sys.argv[3], "w"), indent=2)
 PY
+# For run.sh: refused only once its answer, a desktop there isn't, is filled in.
+echo '{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"Desktop","required":true}],"desktop":"{{wm}}"}' >"$out/http/refused.json"
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$out/http" >"$out/http.log" 2>&1 &
 server=$!
@@ -218,7 +221,15 @@ stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]
     fail "the events didn't end with finished: $(tail -n1 <<<"$events")"
 ! grep -q test1234 <<<"$events" || fail "the events contain the account password"
 [[ -z $passphrase ]] || ! grep -aqF "$passphrase" "$out/install.log" || fail "the install log contains the disk's passphrase"
-echo "install: ok (events: 6 stages, then finished)"
+log="$(tr -d '\r' < "$out/install.log")"
+for bad in missing.json refused.json; do
+    grep -q "^REFUSED $bad refused=yes disk-untouched=yes:" <<<"$log" ||
+        fail "a manifest that can't be installed wasn't refused before the disk: $(grep "^REFUSED $bad" <<<"$log" || echo "no report for $bad")"
+done
+grep -q '^PASSWORD_LEFT=$' <<<"$log" || fail "the account's password is on the disk: $(grep '^PASSWORD_LEFT=' <<<"$log")"
+grep -q '^STAGE_LEFT=$' <<<"$log" || fail "the staged manifest was left behind: $(grep '^STAGE_LEFT=' <<<"$log")"
+! grep -q '"event":"warning"' <<<"$events" || fail "the install warned: $(grep -m1 '"event":"warning"' <<<"$events")"
+echo "install: ok (events: 6 stages, then finished; bad manifests refused first; no password left)"
 # How long each stage took, from the events' timestamps.
 python3 -I -c '
 import json, sys

@@ -25,6 +25,19 @@ if mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 pkgcache /mnt 2>/de
     echo "using $(ls /var/cache/pacman/pkg/*.zst | wc -l) packages from earlier runs"
 fi
 
+# Keep what the install downloads for the next one, as it arrives: an install
+# that fails or runs out of time has still paid for its packages. pacman gives
+# a file its real name only once it's whole, and so does this.
+cache=/var/cache/pacman/pkg
+keep_packages() {
+    local f name
+    for f in /mnt/var/cache/pacman/pkg/*.pkg.tar.*; do
+        name="${f##*/}"
+        [[ -f $f && $name != *.part && ! -e $cache/$name ]] || continue
+        cp "$f" "$cache/.$name.tmp" 2>/dev/null && mv "$cache/.$name.tmp" "$cache/$name"
+    done
+}
+
 # The target disk is the one scripts/vm-test.sh gave the serial manifest-target.
 disk="$(readlink -f /dev/disk/by-id/virtio-manifest-target 2>/dev/null || true)"
 rc=1
@@ -41,21 +54,39 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
  "account": {"username": "tester", "password": "test1234", "full_name": "Test User"}, "hostname": "vmtest",
  "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF
+    # A manifest that can't be installed must be refused with the disk still
+    # untouched: one that isn't there, and one that's only wrong once the
+    # answers are filled in. Both from a URL, which can't be checked sooner.
+    for bad in missing.json refused.json; do
+        printf '{"disk": "%s", "manifest": "%s", "answers": {"wm": "swya"}}' "$disk" "$base/$bad" > /root/bad.json
+        said="$(manifest-os provision --plan /root/bad.json --no-reboot 2>&1)" && refused=no || refused=yes
+        [[ -z "$(blkid -p "$disk")" ]] && blank=yes || blank=no
+        echo "REFUSED $bad refused=$refused disk-untouched=$blank: $(tail -n1 <<<"$said")"
+    done
+    keeper=
+    if mountpoint -q "$cache"; then
+        while sleep 20; do keep_packages; done &
+        keeper=$!
+    fi
     # Each log line gets the seconds since the install began, so a slow
     # spot in the log shows itself.
     start=$SECONDS
     manifest-os provision --plan /root/plan.json --events /root/events.jsonl --no-reboot 2>&1 |
         while IFS= read -r line; do printf '[+%5d s] %s\n' "$((SECONDS - start))" "$line"; done
     rc=${PIPESTATUS[0]}
+    if [[ -n $keeper ]]; then
+        kill "$keeper" 2>/dev/null
+        wait "$keeper" 2>/dev/null
+        keep_packages
+    fi
     rm -f /root/plan.json
     sed 's/^/EVENT /' /root/events.jsonl
 else
     echo "couldn't fetch $base/manifest.json"
 fi
-# Keep what this install downloaded for the next one.
-if ((rc == 0)) && mountpoint -q /var/cache/pacman/pkg; then
-    cp -n /mnt/var/cache/pacman/pkg/*.pkg.tar.* /var/cache/pacman/pkg/ 2>/dev/null || true
-fi
+# The account's password must be nowhere on the new disk but, hashed, in shadow.
+echo "PASSWORD_LEFT=$(grep -rlsF --exclude-dir=pkg test1234 /mnt/{etc,var,root,home,boot,tmp} | tr '\n' ' ')"
+echo "STAGE_LEFT=$(ls -d /run/manifest-os-stage /mnt/etc/manifest-install.json /mnt/etc/manifest-answers.json 2>/dev/null | tr '\n' ' ')"
 echo "INSTALL_EXIT=$rc"
 sync
 umount -R /mnt 2>/dev/null || true

@@ -147,13 +147,14 @@ events is how long a stage took.
 | `started` | First, once. | `disk`, `manifest`, `firmware` (`uefi` or `bios`), `dry_run`, and `stages`: every stage title, in order. |
 | `stage` | A stage begins. | `index` (from 1), `total`, `title`. |
 | `step` | A step begins inside the current stage. | `title`: the same text the log shows in brackets. |
+| `warning` | Something went wrong that the install carried on without. | `message`: what, and what the person can do about it. Show it when the install ends. |
 | `log_saved` | Near the end, once per copy of the install log. | `path`, and `place`: `target` (on the installed system, at that path) or `usb` (on a USB stick, at that path from its top). Show where the log went, especially after a failure. |
 | `finished` | Last, on success. | `reboot`: whether the machine reboots next. |
 | `failed` | Last, on failure. | `message`: the error, as the log shows it. |
 
 **Draw progress from stages, not steps.** The six stages are fixed. The steps
 inside them change with the manifest and the machine (a manifest without
-survey answers has no "Recording your answers" step, for example).
+a desktop has no login screen step, for example).
 
 A run ends with exactly one `finished` or `failed`. If neither arrives and the
 process exits, treat it as a failure and show the log. A failure to parse the
