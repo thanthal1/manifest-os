@@ -1,0 +1,24 @@
+# Maintainer: thanthal
+#
+# System Snapshots as a pacman package, for the systems Manifest OS installs.
+# Run through ../build-snapshots.sh, which says what to package.
+
+pkgname=manifest-snapshots
+pkgver="${MANIFEST_PKGVER:?run packaging/build-snapshots.sh}"
+pkgrel=1
+pkgdesc="Save a Manifest OS setup, and go back to an earlier one"
+arch=('x86_64')
+url="https://github.com/thanthal1/manifest-os"
+license=('MIT')
+# The engine from r281 on: what the app asks it for, and the policy that lets it.
+depends=('manifest>=0.1.0.r281' 'gtk4' 'libadwaita' 'polkit' 'hicolor-icon-theme')
+# The app it replaces.
+conflicts=('manifest-os-gui<0.2')
+options=('!debug' '!strip')
+
+package() {
+    cd "${MANIFEST_SRC:?run packaging/build-snapshots.sh}/packaging/snapshots"
+    install -Dm755 "${MANIFEST_BIN:?run packaging/build-snapshots.sh}" "$pkgdir/usr/bin/manifest-snapshots"
+    install -Dm644 -t "$pkgdir/usr/share/applications" os.manifest.Snapshots.desktop
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" os.manifest.Snapshots.svg
+}

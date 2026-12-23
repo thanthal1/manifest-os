@@ -548,9 +548,8 @@ Each of these gets its own section in this document when work on it starts.
 
 1. **The Manifest OS base manifest**, layered under every setup. Started:
    `assets/base.json` has the branding (os-release, the logo). The engine
-   updates from its own repository (HANDOFF.md, "Updates"). Next: emergency
-   recovery and System Snapshots. Each one needs engine
-   changes first. If D6 picks option 2, timezone, locale and keyboard live
+   updates from its own repository (HANDOFF.md, "Updates"). Next: System
+   Snapshots, once its package is published. If D6 picks option 2, timezone, locale and keyboard live
    here.
 2. **The rest of `main`'s drift, one row at a time:** NVIDIA, printing,
    autologin, network, os-prober. Each becomes an engine feature, then a field
@@ -560,7 +559,8 @@ Each of these gets its own section in this document when work on it starts.
    working code for all of them.
 4. **The TUI**, on the same contract: plan in, events out, describe for
    manifests. If D2 picks option 2 or 4, it shares the live-system code.
-5. **System Snapshots, packaging, signing, the marketplace.**
+5. **The rest of System Snapshots** (HANDOFF.md says what it lacks), **packaging,
+   the marketplace.**
 
 ---
 

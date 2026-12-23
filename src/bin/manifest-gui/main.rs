@@ -17,6 +17,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use manifest_os::live;
 use manifest_os::storage::{self, Filesystem, Storage};
+use manifest_os::ui::{background, info_row, toast};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -129,20 +130,6 @@ fn problem_above(next: &gtk::Button) -> gtk::Label {
         bar.prepend(&problem);
     }
     problem
-}
-
-/// Run `job` on a worker thread, then `done` with its result on the GTK main
-/// loop, so the window never freezes on a scan, a join or an online check.
-fn background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
-    glib::spawn_future_local(async move {
-        if let Ok(value) = gtk::gio::spawn_blocking(job).await {
-            done(value);
-        }
-    });
-}
-
-fn toast(toasts: &adw::ToastOverlay, text: &str) {
-    toasts.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(5).build());
 }
 
 /// A column with the spacing every page uses.
@@ -1477,10 +1464,6 @@ fn answer_text(q: &Question, v: &Value) -> String {
         Value::Array(items) => items.iter().map(value_text).collect::<Vec<_>>().join(", "),
         other => value_text(other),
     }
-}
-
-fn info_row(title: &str, subtitle: &str) -> adw::ActionRow {
-    adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).subtitle_selectable(true).build()
 }
 
 /// Everything chosen, and the manifest that will be installed. The button

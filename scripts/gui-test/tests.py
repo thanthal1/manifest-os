@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, "/test")
-from drive import Atspi, Failed, Installer  # noqa: E402
+from drive import Atspi, Failed, Program  # noqa: E402
 
 PASSWORD = "Correct-horse 7"
 # Every kind of question, and one that's only asked after another. No desktop,
@@ -326,6 +326,82 @@ def setup(gui, stem):
     accepted()
 
 
+def asked():
+    log = Path("/out/asked.jsonl")
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def snapshots(app):
+    """System Snapshots: save one, look at going back, do it, and the versions."""
+    app.says("Sway, 47 apps, with Alpine and Debian")
+    app.says("2 changes since the last snapshot")
+    app.says("Saved automatically, 12 December 2026, 09:30")
+    app.shot("snapshots")
+    app.button("Save Snapshot…")
+    app.field("Name (optional)")
+    time.sleep(0.3)
+    app.input.type("typed right away")  # it has the focus
+    app.fill("Name (optional)", "--dry-run it's mine")
+    app.shot("name")
+    app.button("Save")
+    app.says("No changes since the last snapshot")
+    app.says("--dry-run it's mine")
+    same("asked for", asked(), [["snapshot", "--", "--dry-run it's mine"]])
+    app.shot("saved")
+
+    old = 'Go back to Before <the> & new "desktop", 3 December 2026, 09:30'
+    app.button(old)
+    for text in ("Go Back to “Before <the> & new \"desktop\"”?", "It needs the internet", "Comes back", "firefox",
+                 "Desktop: sway → gnome", "Stays, but is no longer part of the setup", "htop"):
+        app.says(text)
+    app.shot("preview")
+    app.button("Cancel")
+    time.sleep(0.5)
+    same("asked for after Cancel", len(asked()), 1)
+    app.button(old)
+    app.button("Go Back")
+    app.says("Writing files", 30)
+    app.shot("going-back")
+    Path("/tmp/seen").touch()
+    app.says("Went back to it, 23 December 2026, 12:00")
+    same("asked for", asked()[1:], [["rollback", f"{3:040x}"]])
+
+    app.click("page tab", "Updates")
+    app.says("Earlier Versions")
+    app.says("19 packages updated")
+    app.says("19 December 2026, 09:30: linux 7.3.18→7.3.19")
+    app.shot("updates")
+    app.switch("Hold current versions")
+    app.button("Go back to the versions of 19 December 2026, 09:30")
+    app.says("Apps installed since then stay.")
+    app.button("Go Back")
+    app.wait_for("the versions to be asked for", lambda: len(asked()) == 4)
+    same("asked for", asked()[2:], [["pin-versions", "on"], ["restore-versions", f"{19:040x}"]])
+
+
+def snapshots_wrong(app):
+    """System Snapshots, when things go wrong."""
+    app.says("reading the recorded manifest: it's broken")
+    app.shot("unreadable")
+    Path("/tmp/engine").write_text("closed")
+    app.button("Try Again")
+    app.button("Save Snapshot…")
+    app.button("Save")
+    app.wait_for("the save to be asked for", lambda: asked() == [["snapshot"]])
+    app.says("2 changes since the last snapshot")
+    Path("/tmp/engine").write_text("breaks")
+    app.button("Save Snapshot…")
+    app.button("Save")
+    app.says("That didn't work: the network went away on purpose")
+    app.shot("breaks")
+    app.button("Dismiss")
+    Path("/tmp/engine").write_text("closed")
+    app.click("page tab", "Updates")
+    app.switch("Hold current versions", stays=True)
+    same("asked for", asked()[2:], [["pin-versions", "on"]])
+    app.shot("closed")
+
+
 def main(name):
     # Everything the installer reads: the bundled setups, and one that asks
     # one of every question.
@@ -338,19 +414,22 @@ def main(name):
     Atspi.get_desktop(0).get_child_count()
     env = {**os.environ, "MANIFEST_OS_EXAMPLES": "/tmp/setups", "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1",
            "WLR_RENDERER": "pixman", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo", "GDK_DEBUG": "no-portals",
-           "GIO_USE_VFS": "local", "LD_LIBRARY_PATH": "/tools/usr/lib"}
+           "GIO_USE_VFS": "local", "TZ": "UTC", "LD_LIBRARY_PATH": "/tools/usr/lib"}
+    program = "manifest-snapshots" if name.startswith("snapshots") else "manifest-gui"
+    Path("/tmp/engine").write_text("unreadable" if name == "snapshots-wrong" else "ok")
     with open("/out/installer.log", "w") as log:
-        cage = subprocess.Popen(["cage", "--", "/built/manifest-gui"], env=env, stdout=log, stderr=log)
+        cage = subprocess.Popen(["cage", "--", f"/built/{program}"], env=env, stdout=log, stderr=log)
     os.environ["WAYLAND_DISPLAY"] = "wayland-0"
     gui = None
     try:
-        gui = Installer("/out")
+        gui = Program("/out", program)
         if name.startswith("setup:"):
             setup(gui, name.removeprefix("setup:"))
         else:
-            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk}[name](gui)
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk,
+             "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
-            raise Failed("the installer closed by itself")
+            raise Failed(f"{program} closed by itself")
         said = "ok"
     except Exception as e:
         traceback.print_exc()

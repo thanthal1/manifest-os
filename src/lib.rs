@@ -16,3 +16,5 @@ pub mod live;
 pub mod log;
 pub mod plan;
 pub mod storage;
+#[cfg(feature = "gui")]
+pub mod ui;

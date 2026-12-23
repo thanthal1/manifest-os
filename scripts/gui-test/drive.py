@@ -1,4 +1,4 @@
-"""Uses the graphical installer the way a person does. scripts/gui-test.py runs
+"""Uses the graphical programs the way a person does. scripts/gui-test.py runs
 this next to it, in a kiosk compositor.
 
 Controls are found by what they are and what they're called, through the same
@@ -142,30 +142,33 @@ class Input:
                 raise Failed(f"can't type {c!r}")
 
 
-def showing(node):
+def showing(node, seen=None):
     """`node` and what's in it, leaving out what isn't on the page: earlier pages
     and closed lists are hundreds of controls, and each question about one is a
     round trip to the installer."""
+    seen = set() if seen is None else seen
     yield node
     for i in range(node.get_child_count()):
         child = node.get_child_at_index(i)
-        if child is not None and child.get_state_set().contains(Atspi.StateType.SHOWING):
-            yield from showing(child)
+        # GTK can list the page on show in the place of a hidden one, too.
+        if child is None or child.path in seen or not child.get_state_set().contains(Atspi.StateType.SHOWING):
+            continue
+        seen.add(child.path)
+        yield from showing(child, seen)
 
 
-class Installer:
-    def __init__(self, pictures):
-        self.pictures = pictures
+class Program:
+    def __init__(self, pictures, name):
+        self.pictures, self.name = pictures, name
         self.shots = 0
-        self.app = self.wait_for("the installer to start", self._find_app, 20)
+        self.app = self.wait_for(f"{name} to start", self._find_app, 20)
         self.input = Input()
 
-    @staticmethod
-    def _find_app():
+    def _find_app(self):
         desktop = Atspi.get_desktop(0)
         for i in range(desktop.get_child_count()):
             app = desktop.get_child_at_index(i)
-            if app is not None and app.get_name() == "manifest-gui" and app.get_child_count():
+            if app is not None and app.get_name() == self.name and app.get_child_count():
                 return app
         return None
 
@@ -183,6 +186,8 @@ class Installer:
             time.sleep(0.1)
 
     def nodes(self):
+        # Look afresh: what's remembered outlives a page or dialog that's gone.
+        self.app.clear_cache()
         return list(showing(self.app))
 
     def all(self, role, name=None):
@@ -195,9 +200,9 @@ class Installer:
             raise Failed(f"{len(found)} {role}s are called “{name}”")
         return found[0]
 
-    def says(self, text):
+    def says(self, text, seconds=WAIT):
         """Wait until some text on the page has `text` in it."""
-        self.wait_for(f"the text “{text}”", lambda: any(text in n.get_name() for n in self.all("label")))
+        self.wait_for(f"the text “{text}”", lambda: any(text in n.get_name() for n in self.all("label")), seconds)
 
     def everything_said(self):
         """All the text on the page, scrolled out of view or not."""
@@ -212,7 +217,10 @@ class Installer:
 
     @staticmethod
     def box(node):
-        r = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        area = node.get_component_iface()
+        if area is None:  # gone, or never drawn
+            return 0, 0, 0, 0
+        r = area.get_extents(Atspi.CoordType.WINDOW)
         return r.x, r.y, r.width, r.height
 
     def reach(self, node):
@@ -232,9 +240,15 @@ class Installer:
         raise Failed(f"“{node.get_name()}” can't be scrolled into view")
 
     def click(self, role, name):
-        node = self.one(role, name)
-        self.wait_for(f"“{name}” to be usable", lambda: self.usable(node))
-        self.input.click(*self.reach(node))
+        for last in False, True:
+            node = self.one(role, name)
+            try:
+                self.wait_for(f"“{name}” to be usable", lambda: self.usable(node))
+                self.input.click(*self.reach(node))
+                break
+            except GLib.Error:  # the page was drawn again since: it's another one
+                if last:
+                    raise
         time.sleep(0.15)
         return node
 
@@ -274,15 +288,18 @@ class Installer:
     def is_on(self, node):
         return node.get_state_set().contains(Atspi.StateType.CHECKED)
 
-    def switch(self, name):
-        """Flip a switch, the row's own or the one in it."""
+    def switch(self, name, stays=False):
+        """Flip a switch, the row's own or the one in it. With `stays`, it's
+        one that goes back by itself."""
         def knob():
             # Once a section is open, its switch is called after everything in it.
             named = [n for n in self.all("switch") if n.get_name() == name or n.get_name().startswith(name + " ")]
             return next((n for n in named if "toggle" in self.actions(n)), None)
         before = self.is_on(self.wait_for(f"a switch called “{name}”", knob))
         self.input.click(*self.reach(knob()))
-        self.wait_for(f"“{name}” to flip", lambda: knob() and self.is_on(knob()) != before, 3)
+        if stays:
+            time.sleep(1)
+        self.wait_for(f"“{name}” to " + ("go back" if stays else "flip"), lambda: knob() and (self.is_on(knob()) != before) != stays, 3)
 
     expand = switch  # an optional section opens when it's switched on
 

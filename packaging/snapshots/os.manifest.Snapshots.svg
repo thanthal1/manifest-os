@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- System Snapshots' icon: the Manifest OS logo (assets/manifest-os-logo.svg)
+       on a tile, so it shows on a light and a dark panel alike. -->
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#deddda"/>
+  <rect x="8" y="8" width="112" height="108" rx="24" fill="#fafafa"/>
+  <g transform="translate(24 22) scale(.625)" fill="none" stroke="#3d3846" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M50 16 c-14 0 -17 11 -17 26 c0 14 -3 19 -14 22 c11 3 14 8 14 22 c0 15 3 26 17 26"/>
+    <path d="M78 16 c14 0 17 11 17 26 c0 14 3 19 14 22 c-11 3 -14 8 -14 22 c0 15 -3 26 -17 26"/>
+  </g>
+</svg>

@@ -17,9 +17,8 @@
 installer (a **graphical installer**, a text TUI, or headless
 `manifest-os provision`) partitions, bootstraps a base, then runs
 `manifest install` inside the new root. Also **System Snapshots**
-(`manifest-center`) — a desktop app on the installed system to save/restore
-setups, apply a shared one, and edit config visually (the node-graph
-**Designer**) — the signed package repo, and the marketplace.
+(`manifest-snapshots`), a desktop app on the installed system to save the setup
+and go back to an earlier one, the signed package repo, and the marketplace.
 
 The engine it builds on, **[`manifest`](https://github.com/thanthal1/manifest)**, is its own repository since
 2026-12-21: it reads a single `manifest.json` (the source of truth) and makes
@@ -78,10 +77,41 @@ manifest, and nothing new should become it:
 |---|---|
 | `/var/lib/manifest-os/history` | **The manifest**, and every one before it. |
 | `/etc/manifest-os/system.json` | A view: a capture of what the machine has now, refreshed after every package change. It can't see files, themes or keybindings. Good for comparing, never for rebuilding. |
-| `/etc/manifest-install.json` | Gone on `bedrock`. `main` leaves the staged manifest there and its Settings app reads it, so porting that app means moving it to `manifest current`. |
+| `/etc/manifest-install.json` | Gone on `bedrock`. `main` leaves the staged manifest there and its Settings app reads it. |
 
-System Snapshots has to be built on this when it's ported: a snapshot is an
-entry in the history, not a file of its own.
+What a person changes by hand, an app installed with `pacman` say, isn't in the
+manifest until it's saved: `manifest diff` shows it, `manifest snapshot` writes it
+into the manifest, and the engine does that by itself before anything that would
+overwrite it.
+
+### System Snapshots
+
+`manifest-snapshots` is a window on that history, and keeps nothing itself. A
+snapshot is an entry in it. The app runs `pkexec manifest …` and shows what that
+says; the engine's polkit policy lets whoever is at the computer look without a
+password, and asks for one to change anything.
+
+- **Snapshots:** what was changed by hand, saving it under a name, and going back
+  to an earlier setup after seeing what that changes.
+- **Updates:** holding every package at its version, and going back to the
+  versions from before an update.
+
+It's a pacman package of its own (`packaging/build-snapshots.sh`), meant for the
+engine's repository. **It isn't published yet, so no install has it.** Once it is,
+`assets/base.json` adds it to every setup with a desktop:
+
+```json
+"conditional": [{ "when": { "has_desktop": true }, "packages": ["manifest-snapshots"] }]
+```
+
+Not ported from `main`'s app, each for a reason:
+
+| Page | What it needs first |
+|---|---|
+| Settings (a manifest's `settings` block) | A way for the engine to keep the answers in the recorded manifest. |
+| Apply a shared setup | A way to switch setups and keep this system's users, branding and disk settings. |
+| Designer (the node-graph config editor) | It writes config files by hand, beside the manifest. It should write `snippets`. |
+| Update now | The AUR can't be built as root, which is what the app's commands run as. `manifest update` in a terminal works. |
 
 ### Known drift: installer steps that should be manifest fields
 
@@ -99,7 +129,7 @@ the installer only writing the field into the staged manifest:
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
 | `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
-| `stage_desktop_app` | a package from the Manifest OS repo, when System Snapshots is ported |
+| `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest will ask for it once it's published. See [System Snapshots](#system-snapshots). |
 | `enable_dual_boot` (os-prober) | a `boot` option |
 
 When you touch one of these, move it into the engine instead of extending it here.
@@ -162,8 +192,9 @@ src/                     crate `manifest-os`, lib `manifest_os`
   probe.rs               InstallPlan + disk/network/manifest/existing-OS probing (shared by TUI+GUI)
   tui.rs                 the Ratatui guided installer
   bin/manifest-gui/      GTK4 graphical installer (feature `gui`) — i18n catalogs in i18n/
-  bin/manifest-center/   System Snapshots app (feature `gui`): main.rs, snapshots.rs, designer.rs, settings.rs (post-install settings panel)
-assets/                  logos + the Snapshots icon (compiled into the installer)
+  bin/manifest-snapshots/  System Snapshots, for the installed system (feature `gui`)
+  ui.rs                  what the two apps share
+assets/                  the logo and the base manifest
 iso/
   manifest-os/           archiso profile (derived from releng, rebranded)
   build.sh               bakes binaries + the engine's examples/plugins (from ../manifest or MANIFEST_SRC), fixes CRLF + mangled symlinks, runs mkarchiso
@@ -183,7 +214,7 @@ block), `examples/` (the 4 flagship desktops + `reference/`), `plugins/`,
 
 Four binaries: **`manifest`** (the engine's CLI, built here with `-p manifest`)
 and **`manifest-os`** (the installer CLI), always; **`manifest-gui`** and
-**`manifest-center`** need `--features manifest-os/gui` (the ISO build compiles
+**`manifest-snapshots`** need `--features manifest-os/gui` (the ISO build compiles
 with it):
 
 ```bash

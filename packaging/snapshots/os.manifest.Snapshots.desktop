@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=System Snapshots
+Comment=Save this computer's setup, and go back to an earlier one
+Exec=/usr/bin/manifest-snapshots
+Icon=os.manifest.Snapshots
+Terminal=false
+StartupNotify=true
+StartupWMClass=os.manifest.Snapshots
+Categories=System;
+Keywords=snapshot;restore;undo;rollback;update;version;setup;manifest;

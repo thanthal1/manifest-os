@@ -24,6 +24,14 @@ name = "manifest-gui"
 path = "src/bin/manifest-gui/main.rs"
 required-features = ["gui"]
 
+# System Snapshots, the installed system's app for the engine's history: saving
+# the setup, going back to an earlier one, and earlier package versions. Also a
+# front-end only: it runs `manifest` and shows what that says.
+[[bin]]
+name = "manifest-snapshots"
+path = "src/bin/manifest-snapshots/main.rs"
+required-features = ["gui"]
+
 [features]
 gui = ["dep:gtk4", "dep:libadwaita"]
 

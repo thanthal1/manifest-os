@@ -110,15 +110,21 @@ scripts/desktop-test.py audit-results/vm-test-<time>-uefi sway
 **Done — the graphical installer's test** ([`scripts/gui-test.py`](scripts/gui-test.py)):
 in under a minute and with nothing on this computer at risk, it uses the real
 installer with a mouse and a keyboard: every page and kind of question, each
-bundled setup, mistakes, no network, no disk, and installs that fail. It runs in
+bundled setup, mistakes, no network, no disk, and installs that fail. It uses
+System Snapshots too, on a made-up history. It runs in
 a sandbox with made-up disks, and checks that `provision` accepts the plan.
+
+**Done — System Snapshots** (`manifest-snapshots`), the installed system's app for
+saving the setup and going back to an earlier one, on the engine's own history.
+[HANDOFF.md](HANDOFF.md#system-snapshots) says how it works and what it doesn't
+have yet. It becomes part of every install with a desktop once its package is
+published.
 
 **Next, in order:**
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
    Bedrock's boot menu setting, compressed swap, clock sync and SSD trimming so
-   far): emergency recovery and System Snapshots, layered under every chosen
-   setup. Each needs engine changes first.
+   far), layered under every chosen setup: System Snapshots, once published.
 2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in
@@ -143,7 +149,7 @@ a sandbox with made-up disks, and checks that `provision` accepts the plan.
    ISO and screenshots the installer, pressing keys, clicking, typing and
    running commands inside the VM in between; with `--keep` the VM stays
    up for more with `--send`.
-5. **System Snapshots, packaging, the marketplace.**
+5. **Packaging, the marketplace**, and the rest of System Snapshots.
 
 The next stretch of work, page by page, with the architecture decisions still
 open and the options for each, is in [docs/installer-plan.md](docs/installer-plan.md).

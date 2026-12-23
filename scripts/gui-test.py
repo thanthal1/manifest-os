@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Try the graphical installer on this computer, without installing anything.
+"""Try the graphical installer and System Snapshots on this computer, without
+changing anything.
 
     scripts/gui-test.py [--no-build] [TEST ...]      (--list names the tests)
 
@@ -12,7 +13,8 @@ scripts/gui-test/drive.py): it walks the pages, gets things wrong, presses
 Nothing on this computer can be changed by it. The tests run in a sandbox
 (bubblewrap) with the system read-only, no disks, no network and no way to
 become root, and there `manifest-os`, `lsblk`, `curl` and `systemctl` are
-stand-ins: the disks are made up, and the install only reports progress.
+stand-ins: the disks are made up, and the install only reports progress. So is
+`pkexec`, which System Snapshots does everything with.
 
 Pictures and logs go to audit-results/gui-test-<time>/<test>/. Needs bwrap,
 grim, python-gobject and at-spi2-core. cage is taken from the ISO's packages
@@ -97,6 +99,7 @@ def main():
     # Every bundled setup gets a test of its own.
     setups = [f"setup:{p.stem}" for p in sorted(EXAMPLES.glob("*.json"))]
     tests = {"everything": "uefi", "mistakes": "bios", "offline": "bios", "failures": "bios", "no-disk": "bios",
+             "snapshots": "uefi", "snapshots-wrong": "uefi",
              **{s: "uefi" for s in setups}}
     if opt.list:
         print("\n".join(tests))
@@ -111,7 +114,7 @@ def main():
     results = REPO / f"audit-results/gui-test-{time.strftime('%Y%m%d-%H%M%S')}"
     built = results / "built"
     built.mkdir(parents=True)
-    for binary in "manifest-gui", "manifest-os":
+    for binary in "manifest-gui", "manifest-os", "manifest-snapshots":
         shutil.copy2(REPO / "target/debug" / binary, built)
     chosen = opt.tests or list(tests)
     with ThreadPoolExecutor(AT_ONCE) as pool:

@@ -1,0 +1,62 @@
+#!/usr/bin/python3 -I
+"""Stands in for `pkexec /usr/bin/manifest …`, which System Snapshots runs, with
+a made-up history. /tmp/engine says how it goes: `ok`, `unreadable`, `closed`
+(the password dialog) or `breaks`. What was asked for goes to /out/asked.jsonl."""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+if args[:1] != ["/usr/bin/manifest"]:
+    sys.exit(f"stand-in: didn't expect {args}")
+args = args[1:]
+how = open("/tmp/engine").read().strip()
+STATE = "/tmp/history.json"
+if os.path.exists(STATE):
+    state = json.load(open(STATE))
+else:
+    def entry(n, kind, title):
+        return {"id": f"{n:040x}", "date": f"2026-12-{n:02}T09:30:00+00:00", "title": title, "kind": kind}
+    state = {
+        "name": "Sway Pro", "desktop": "sway", "packages": 47, "strata": ["alpine", "debian"], "held": False,
+        "by_hand": [{"kind": "added", "category": "Apps", "detail": "debian:gimp"},
+                    {"kind": "changed", "category": "Files", "detail": "/home/ada/.config/sway/config"}],
+        "entries": [entry(20, "applied", "Sway Pro"), entry(12, "kept", "Changes made by hand, before applying a manifest"),
+                    entry(3, "saved", "Before <the> & new \"desktop\"")],
+        "versions": [entry(n, "versions", f"{n} upgraded — linux 7.3.{n - 1}→7.3.{n}") for n in range(20, 0, -1)],
+    }
+
+if args[0] == "__view":
+    if how == "unreadable":
+        sys.exit("\nerror: reading the recorded manifest: it's broken")
+    if len(args) > 1:
+        json.dump({"downloads": True, "changes": [
+            {"kind": "added", "category": "Apps", "detail": "firefox"}, {"kind": "removed", "category": "Apps", "detail": "htop"},
+            {"kind": "changed", "category": "Desktop", "detail": "sway → gnome"}]}, sys.stdout)
+    else:
+        json.dump(state, sys.stdout)
+    sys.exit()
+
+with open("/out/asked.jsonl", "a") as f:
+    print(json.dumps(args), file=f)
+if how == "closed":
+    print("Error executing command as another user: Request dismissed", file=sys.stderr)
+    sys.exit(126)
+for step in "Enabling repositories", "Writing files":
+    print(f"\n[{step}]\n  · pretending", flush=True)
+    time.sleep(0.5)
+# Reading a window with a spinner in it is slow, as every answer waits for a
+# frame, so stay at this step until the test has seen it.
+end = time.time() + 40
+while args[0] == "rollback" and not os.path.exists("/tmp/seen") and time.time() < end:
+    time.sleep(0.1)
+if how == "breaks":
+    sys.exit("\nerror: the network went away on purpose")
+if args[0] in ("snapshot", "rollback"):
+    kind, title = ("saved", args[-1] if len(args) > 1 else "Snapshot") if args[0] == "snapshot" else ("returned", "an older one")
+    state["entries"].insert(0, {"id": "f" * 40, "date": "2026-12-23T12:00:00+00:00", "title": title, "kind": kind})
+    state["by_hand"] = []
+elif args[0] == "pin-versions":
+    state["held"] = args[1] == "on"
+json.dump(state, open(STATE, "w"))
