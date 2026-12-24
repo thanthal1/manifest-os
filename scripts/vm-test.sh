@@ -146,16 +146,37 @@ if [[ -n $cache ]]; then
     share=(-virtfs "local,path=$cache,mount_tag=pkgcache,security_model=none")
 fi
 
-# The package lists that scripts/cache-packages.py fetched, as a mirror the
-# install tries first: with the packages it fetched for them, nothing has to be
-# downloaded. Older ones name versions that mirrors no longer have.
+# The package lists that scripts/cache-packages.py fetched and the packages it
+# fetched for them, as a mirror the install tries first: nothing has to be
+# downloaded. Older lists name versions that mirrors no longer have.
 if [[ -n $cache ]]; then
     for name in core extra multilib; do
         list="$(find "$repo/audit-results/pkg-cache-state" -name "$name.db" -mtime -3 -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
         [[ -n $list ]] || continue
         mkdir -p "$out/http/mirror/$name/os/x86_64"
         cp "$list" "$out/http/mirror/$name/os/x86_64/$name.db"
+        find "$cache" -maxdepth 1 -name '*.pkg.tar.*' ! -name '.*' ! -name '*.part' \
+            -exec ln -s -t "$out/http/mirror/$name/os/x86_64" {} +
     done
+    # What those lists don't have: from the AUR, or CachyOS, whose own builds
+    # only its setups take.
+    if [[ -d $out/http/mirror/core && -d $out/http/mirror/extra ]]; then
+        python3 -I - "$cache" "$out/http/mirror" "$manifest" >"$out/http/unserved" <<'PY'
+import pathlib, sys, tarfile
+cache, mirror, manifest = map(pathlib.Path, sys.argv[1:])
+served = set()
+for db in mirror.glob("*/os/x86_64/*.db"):
+    with tarfile.open(db) as t:
+        for m in t:
+            if m.name.endswith("/desc"):
+                served.add(t.extractfile(m).read().decode().split("\n", 2)[1])
+cachy = "cachy" in manifest.read_text()
+for f in sorted(cache.glob("*.pkg.tar.*")):
+    name = f.name.removesuffix(".sig")
+    if not name.endswith(".part") and name not in served and (cachy or not name.endswith(("_v3.pkg.tar.zst", "_v4.pkg.tar.zst"))):
+        print(f.name)
+PY
+    fi
 fi
 
 # The serial console: everything it prints goes to LOG, and SOCK types into it.
@@ -212,7 +233,8 @@ run_vm() {
 # host's loopback at 10.0.2.2.
 [[ -n $cache ]] && echo "packages from earlier runs: $cache"
 cp "$here/run.sh" "$out/http/run.sh"
-python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" <<'PY'
+port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" <<'PY'
 import json, sys
 test, setup = (json.load(open(p)) for p in sys.argv[1:3])
 if test != setup:
@@ -222,6 +244,13 @@ if test != setup:
         have = setup.setdefault(key, [])
         have += [x for x in test[key] if x not in have]
     setup.setdefault("services", {}).setdefault("system", []).extend(test["services"]["system"])
+# Alpine through serve.py, which keeps what it downloads.
+strata = setup.setdefault("strata", [])
+if not any(s["name"] == "alpine" for s in strata):
+    strata += [dict(s) for s in test["strata"]]
+for s in strata:
+    if s["distro"] == "alpine":
+        s.setdefault("mirror", f"http://10.0.2.2:{sys.argv[4]}/alpine")
 json.dump(setup, open(sys.argv[3], "w"), indent=2)
 PY
 # For run.sh: refused only once its answer, a desktop there isn't, is filled in.
@@ -229,8 +258,7 @@ echo '{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"Desk
 # And one whose only fault is a package that doesn't exist, which takes the
 # package lists and the AUR to find out.
 echo '{"schema_version":"1.0.0","packages":["htop","manifest-no-such-package"]}' >"$out/http/typo.json"
-port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$out/http" >"$out/http.log" 2>&1 &
+python3 -I "$here/serve.py" "$port" "$out/http" "$repo/audit-results/alpine-cache" >"$out/http.log" 2>&1 &
 server=$!
 cleanup() {
     kill "$server" 2>/dev/null || true
@@ -328,11 +356,19 @@ grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard
 grep -q '^check not-theirs=0$' <<<"$report" || problems+=("files in the account's home belong to someone else")
 grep -q '^check homes=tester $' <<<"$report" || problems+=("/home has someone else's folder")
 grep -Eq '^check login-screen=(none|ok .*)$' <<<"$report" || problems+=("the login screen isn't installed")
+if [[ $beside == linux ]]; then
+    grep -q '^check boot-menu=.*Neighbour Linux 1' <<<"$report" || problems+=("the other Linux isn't in the boot menu")
+fi
 if [[ $beside == windows ]]; then
-    grep -q '^check boot-menu=.*Windows Boot Manager' <<<"$report" || problems+=("Windows isn't in the boot menu")
+    [[ $(grep '^check boot-menu=' <<<"$report" | grep -o 'Windows Boot Manager' | wc -l) == 1 ]] || problems+=("Windows isn't in the boot menu once")
     grep -q '^check hardware-clock=LOCAL$' <<<"$report" || problems+=("the clock doesn't keep local time beside Windows")
 else
     ! grep -q '^check hardware-clock=LOCAL$' <<<"$report" || problems+=("the clock keeps local time without Windows")
+fi
+if grep -q '^check desktop=yes' <<<"$report"; then
+    grep -q '^check printing=enabled enabled 1 scheduler is running$' <<<"$report" || problems+=("printing isn't set up")
+else
+    ! grep -q '^check printing=enabled' <<<"$report" || problems+=("printing is set up without a desktop")
 fi
 # The disk's layout.
 grep -q "^check root=${filesystem:-ext4} on " <<<"$report" || problems+=("root isn't ${filesystem:-ext4}")
@@ -363,7 +399,10 @@ if [[ $firmware == uefi ]]; then
     vm=$! up=0
     unlocker "$out/console.sock"
     for _ in $(seq 90); do
+        # Windows's EFI partition comes first on a shared disk, so its loader
+        # is the one a computer without boot entries finds.
         grep -aq 'Bedrock Linux' "$out/fallback.log" && { up=1; break; }
+        [[ $beside == windows ]] && grep -aq WINDOWS-STANDIN-STARTED "$out/fallback.log" && { up=1; break; }
         kill -0 "$vm" 2>/dev/null || break
         sleep 1
     done

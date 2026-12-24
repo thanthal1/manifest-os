@@ -136,7 +136,7 @@ the installer only writing the field into the staged manifest:
 |---|---|
 | `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
 | `install_nvidia_driver` | Done on `bedrock`: the engine's `system.nvidia`. The base manifest says `"auto"`, so a setup with a desktop gets the driver its card takes. See [NVIDIA](#nvidia). |
-| `install_printing` | `packages` + `services` |
+| `install_printing` | Done on `bedrock`: the engine's `system.printing`. The base manifest says `"auto"`, so a setup with a desktop can print. |
 | `configure_autologin` | a `login` field |
 | `run_post_install_script` | `post_install` |
 | `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
@@ -164,15 +164,32 @@ What a person can meet:
   Restart doesn't), a drive marked for a check, BitLocker, XFS, encrypted or LVM
   Linux, several-disk btrfs, too little room. For BitLocker: shrink the drive in
   Windows's Disk Management, then use the free space.
+- **An install that fails** takes its partitions and boot entry away again. The
+  room it made stays as free space, and "Try again" goes back to the disk page,
+  because the same plan would make the other system smaller a second time.
 - **The clock:** beside Windows the installer sets the engine's
   `system.hardware_clock` to `local`.
 - **A Windows on another disk** is listed in the boot menu as well. If it starts
   from the disk that's to be erased, the disk page says so.
 
-Tests: `scripts/vm-test/disks.sh` (the disk's part, 40 seconds, no network) and
+- **A computer that forgets its boot entries** (a firmware update or a dead
+  battery can do that) starts the first EFI partition's system, which is
+  Windows. Manifest OS is still there: its entry has to be made again, with
+  `efibootmgr` from the live system.
+
+Tests: `scripts/vm-test/disks.sh` (the disk's part, two minutes, no network) and
 `scripts/vm-test.sh --beside windows|linux` (a whole install). Windows there is
 its partition layout and filesystems, made with the free tools, with a stand-in
 for its boot loader. **A real Windows hasn't been tried yet.**
+
+### Printing
+
+`"printing": "auto"` in the base manifest: with a desktop, the engine installs
+CUPS and what finds printers by itself, and Avahi. Tested in a VM with
+`ippeveprinter`, CUPS's own pretend AirPrint printer: an ordinary user sees it
+without adding it, and `lp` prints a text file on it. Give it `-n localhost` when
+it runs on the machine that prints, or CUPS's requests are refused for their
+host name and `lp` hangs. **No real printer has been tried yet.**
 
 ### Engine gaps found by the rewrite
 
@@ -182,7 +199,6 @@ not worked around here.
 
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
-| **Dotfiles go to whoever runs the engine.** `dotfiles` are cloned and placed in the home of the account running it. | On a disk install that's the temporary `installer` account, so the person never gets them. No bundled setup uses `dotfiles`. | Place them in the main user's home and as that user, as `files` and `snippets` do. |
 | **The installer's Wi-Fi stays behind.** The network joined on the live system isn't on the installed one. | After the reboot the person joins it again and retypes the password; without a desktop, on the command line. | A way for a manifest to name a Wi-Fi network, with its password kept out of the recorded manifest. |
 
 ### Updates

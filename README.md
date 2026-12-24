@@ -123,8 +123,8 @@ have yet. It's part of every install with a desktop.
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
    Bedrock's boot menu setting, compressed swap, clock sync, SSD trimming,
-   NVIDIA's driver and System Snapshots so far), layered under every chosen setup.
-2. **The rest of `main`'s drift, row by row**: printing, autologin,
+   NVIDIA's driver, printing and System Snapshots so far), layered under every chosen setup.
+2. **The rest of `main`'s drift, row by row**: autologin and
    network. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in
    [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).

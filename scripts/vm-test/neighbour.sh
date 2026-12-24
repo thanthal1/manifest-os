@@ -8,7 +8,8 @@
 # Windows's own files can't be had here, so its boot loader is a stand-in: a
 # GRUB that says WINDOWS-STANDIN-STARTED on the serial port. The partitions and
 # filesystems are real. Some files are put at the far end of the drive, where
-# making it smaller has to move them.
+# making it smaller has to move them. The Linux is one os-prober recognises,
+# with a kernel that isn't one.
 set -euo pipefail
 
 [[ -d /run/archiso ]] || { echo "this isn't the live system" >&2; exit 1; }
@@ -80,7 +81,18 @@ make_linux() {
     mkfs.ext4 -qF "$(part "$disk" 2)"
     mkdir -p "$dir"
     mount "$(part "$disk" 2)" "$dir"
-    mkdir -p "$dir/etc"
+    mkdir -p "$dir/etc" "$dir/lib64" "$dir/boot/grub"
+    # What os-prober takes for a Linux: a dynamic linker, and a kernel its own
+    # GRUB starts.
+    echo stand-in | tee "$dir/lib64/ld-linux-x86-64.so.2" "$dir/boot/vmlinuz-6.1" >"$dir/boot/initrd.img-6.1"
+    local id; id="$(blkid -s UUID -o value "$(part "$disk" 2)")"
+    cat >"$dir/boot/grub/grub.cfg" <<S
+menuentry "Neighbour Linux 1" {
+    search --no-floppy --fs-uuid --set=root $id
+    linux /boot/vmlinuz-6.1 root=UUID=$id ro quiet
+    initrd /boot/initrd.img-6.1
+}
+S
     printf 'NAME=Neighbour\nPRETTY_NAME="Neighbour Linux 1"\nID=neighbour\n' >"$dir/etc/os-release"
     fill "$dir" 22G
     umount "$dir"

@@ -27,26 +27,28 @@ if package="$(curl -fsS "$base/engine-package" 2>/dev/null)"; then
 fi
 
 # Packages kept from earlier tests, unless vm-test.sh ran with --fresh. The
-# installer copies what's in this folder into the new system's cache. The
-# host's folder is mounted over it, since the live system's own is in memory.
+# installer copies what's in the live system's cache into the new system's.
+# What vm-test.sh's mirror serves needn't be there, and copying it all takes
+# over a minute.
+kept=/run/pkgcache cache=/var/cache/pacman/pkg
 modprobe 9pnet_virtio 2>/dev/null || true
-if mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 pkgcache /mnt 2>/dev/null; then
-    cp -n /var/cache/pacman/pkg/*.pkg.tar.* /mnt/ 2>/dev/null || true
-    umount /mnt
-    mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 pkgcache /var/cache/pacman/pkg
-    echo "using $(ls /var/cache/pacman/pkg/*.zst | wc -l) packages from earlier runs"
+mkdir -p "$kept"
+if mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 pkgcache "$kept" 2>/dev/null; then
+    cp -n "$cache"/*.pkg.tar.* "$kept/" 2>/dev/null || true
+    curl -fsS "$base/unserved" -o /tmp/unserved || (cd "$kept" && ls | grep '\.pkg\.tar\.') >/tmp/unserved
+    while read -r name; do ln -s "$kept/$name" "$cache/" 2>/dev/null || true; done </tmp/unserved
+    echo "using $(ls "$kept"/*.zst | wc -l) packages from earlier runs, $(wc -l </tmp/unserved) of them not on the mirror"
 fi
 
 # Keep what the install downloads for the next one, as it arrives: an install
 # that fails or runs out of time has still paid for its packages. pacman gives
 # a file its real name only once it's whole, and so does this.
-cache=/var/cache/pacman/pkg
 keep_packages() {
     local f name
     for f in /mnt/var/cache/pacman/pkg/*.pkg.tar.*; do
         name="${f##*/}"
-        [[ -f $f && $name != *.part && ! -e $cache/$name ]] || continue
-        cp "$f" "$cache/.$name.tmp" 2>/dev/null && mv "$cache/.$name.tmp" "$cache/$name"
+        [[ -f $f && $name != *.part && ! -e $kept/$name ]] || continue
+        cp "$f" "$kept/.$name.tmp" 2>/dev/null && mv "$kept/.$name.tmp" "$kept/$name"
     done
 }
 
@@ -92,7 +94,7 @@ EOF
         echo "REFUSED $bad refused=$refused disk-untouched=$blank: $(tail -n1 <<<"$said")"
     done
     keeper=
-    if mountpoint -q "$cache"; then
+    if mountpoint -q "$kept"; then
         while sleep 20; do keep_packages; done &
         keeper=$!
     fi

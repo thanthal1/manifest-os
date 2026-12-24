@@ -192,9 +192,10 @@ fn fix_clock(ctx: &Ctx) {
 ///
 /// The rest are picked by the score Arch's mirror status gives them (up to
 /// date, quick to answer, seldom down). Then the first ten are timed from here,
-/// three seconds each at most, and the quickest goes first: the same connection
-/// has seen 12 kB/s from one and 210 from another. (reflector can time them
-/// itself, but downloads a whole database from each, which never finished.)
+/// all at once for three seconds at most, and the quickest goes first: the same
+/// connection has seen 12 kB/s from one and 210 from another. (reflector can
+/// time them itself, but downloads a whole database from each, which never
+/// finished.)
 /// `first`, the plan's own mirror, goes before them all, untimed.
 ///
 /// The downloader is the live system's alone: pacstrap doesn't copy
@@ -217,12 +218,12 @@ fn mirror_script(first: Option<&str>, list: &str, conf: &str) -> String {
              timeout 45 reflector --protocol https --completion-percent 100 --score 8 --sort score \
                2>/dev/null | grep '^Server' | grep -v 'mirror\\.pkgbuild\\.com'; \
            fi); \
-         timed=$(printf '%s\\n' \"$all\" | head -n 10 | while IFS= read -r line; do \
+         timed=$(printf '%s\\n' \"$all\" | head -n 10 | {{ n=0; while IFS= read -r line; do n=$((n+1)); ( \
            url=$(printf '%s' \"${{line#Server = }}\" | sed 's|[$]repo|extra|; s|[$]arch|x86_64|'); \
            speed=$(curl -sfL --connect-timeout 2 --max-time 3 -o /dev/null -w '%{{speed_download}}' \"$url/extra.db\" 2>/dev/null); \
-           printf '%s %s\\n' \"${{speed:-0}}\" \"$line\"; \
-         done | sort -s -k1,1nr); \
-         {{ {first}printf '%s\\n' \"$timed\" | cut -d' ' -f2-; printf '%s\\n' \"$all\" | tail -n +11; }} > {list}; \
+           printf '%s %s %s\\n' \"${{speed:-0}}\" $n \"$line\" \
+         ) & done; wait; }} | sort -k1,1nr -k2,2n); \
+         {{ {first}printf '%s\\n' \"$timed\" | cut -d' ' -f3-; printf '%s\\n' \"$all\" | tail -n +11; }} > {list}; \
          sed -i '/^[[:space:]]*XferCommand/d' {conf}; \
          sed -i '/^\\[options\\]/a {xfer}' {conf}; \
          echo \"  · $(grep -c '^Server' {list}) mirrors to try in turn, the quickest first: $(grep -m1 '^Server' {list} | cut -d/ -f3)\""

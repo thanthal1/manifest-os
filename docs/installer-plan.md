@@ -551,8 +551,8 @@ Each of these gets its own section in this document when work on it starts.
    updates from its own repository (HANDOFF.md, "Updates"), and
    System Snapshots is in every setup with a desktop. If D6 picks option 2, timezone, locale and keyboard live
    here.
-2. **The rest of `main`'s drift, one row at a time:** printing,
-   autologin, network. Each becomes an engine feature, then a field
+2. **The rest of `main`'s drift, one row at a time:** autologin
+   and network. Each becomes an engine feature, then a field
    the installer writes. The list is in HANDOFF.md under "Known drift".
 3. **The remaining disk feature:** RAID1. It's the OS's job, and adds a plan
    field and an option on the disk page. `main` has working code for it.

@@ -10,7 +10,8 @@
   },
   "system": {
     "zram": true,
-    "nvidia": "auto"
+    "nvidia": "auto",
+    "printing": "auto"
   },
   "services": {
     "system": ["systemd-timesyncd", "fstrim.timer"]
