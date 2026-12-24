@@ -49,8 +49,19 @@ Bedrock's userland is GPL-2.0, so it's never committed here. `build.sh` download
 the release named by `VERSION` in [`src/bedrock.rs`](../src/bedrock.rs) from
 Bedrock's GitHub releases into `iso/cache/`, and checks it against
 `iso/bedrock.sha256`. The first build without that file records
-the checksum (trust on first use). Review it and commit it. To move to a new
-Bedrock release, bump `VERSION` and delete `bedrock.sha256`.
+the checksum (trust on first use). Review it and commit it.
+
+Fixes that Bedrock hasn't released yet are patches in [`bedrock/`](bedrock), and
+each says what it waits for upstream. `bedrock/build.sh` rebuilds the one program
+they change, `etcfs`, from the commit the release was made from, and puts it in
+that installer. Everything else in there stays as Bedrock released it. This needs
+`meson` and `ninja`, and takes about a minute the first time. The patches are
+GPL-2.0, like Bedrock.
+
+`sudo bedrock/test.sh INSTALLER.sh` checks an installer's `etcfs` in 20 seconds.
+To move to a new Bedrock release, bump `VERSION`, delete `bedrock.sha256`, and run
+that on the new release. If it passes, delete `etcfs-double-close.patch`.
+Otherwise update the commit in `bedrock/build.sh`.
 
 ## The install flow
 

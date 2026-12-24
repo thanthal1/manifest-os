@@ -67,7 +67,8 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
   separate `/home` and a swap partition if wanted
 - `pacstrap` a minimal Arch, then write the account, hostname and a default GRUB
   bootloader **into the manifest** and run `manifest install`
-- the Bedrock hijack (pinned release, checksum-checked at ISO build time), then
+- the Bedrock hijack (pinned release, checksum-checked at ISO build time, with
+  the fixes in `iso/bedrock/`), then
   the UEFI boot order
 - an ISO whose first console starts the graphical installer, falling back to
   a welcome shell showing the `provision` command

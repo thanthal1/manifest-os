@@ -1,0 +1,69 @@
+etcfs: don't close file descriptors twice
+
+closedir() closes the descriptor given to fdopendir(), but m_opendir() and
+m_readdir() close it as well. m_rename() closes its temporary file again when
+it copies a file between the global and local /etc, and cfg_add_override() can
+do so when it runs out of memory.
+
+etcfs is multithreaded, so in between another thread can be given the same
+descriptor number, and the second close() takes its file away. Whoever was
+using it then gets EBADF or EIO, or SIGBUS if it was mapped. systemd aborts on
+EBADF from close(), which freezes the system.
+
+Waits for https://github.com/bedrocklinux/bedrocklinux-userland/pull/339, our
+pull request with this. Issue 334 there reports the ones in m_opendir() and
+m_readdir(), and pull request 335 has a fix for only those.
+
+diff --git a/src/etcfs/etcfs.c b/src/etcfs/etcfs.c
+index 9005212..38ee885 100644
+--- a/src/etcfs/etcfs.c
++++ b/src/etcfs/etcfs.c
+@@ -972,6 +972,7 @@ static int cfg_add_override(const char *const buf, size_t size)
+ 		}
+ 		inject[inject_len] = '\0';
+ 		close(fd);
++		fd = -1;
+ 	} else {
+ 		inject = NULL;
+ 	}
+@@ -1250,7 +1251,7 @@ static int m_opendir(const char *path, struct fuse_file_info *fi)
+ 		close(fd);
+ 	} else {
+ 		rv = 0;
+-		close(fd);
++		/* also closes fd */
+ 		closedir(d);
+ 	}
+ 
+@@ -1291,9 +1292,9 @@ static int m_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t
+ 				}
+ 			}
+ 		}
++		/* also closes fd */
+ 		closedir(d);
+-	}
+-	if (fd >= 0) {
++	} else if (fd >= 0) {
+ 		close(fd);
+ 	}
+ 
+@@ -1352,9 +1353,9 @@ static int m_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t
+ 				filler(buf, dir->d_name, NULL, 0, 0);
+ 			}
+ 		}
++		/* also closes fd */
+ 		closedir(d);
+-	}
+-	if (fd >= 0) {
++	} else if (fd >= 0) {
+ 		close(fd);
+ 	}
+ 
+@@ -1572,6 +1573,7 @@ static int m_rename(const char *from, const char *to, unsigned int flags)
+ 			goto clean_up_and_return;
+ 		}
+ 		close(to_fd);
++		to_fd = -1;
+ 		/*
+ 		 * rename() the temporary file to the target.
+ 		 */

@@ -318,13 +318,13 @@ line in the manifest that's installed.
 Tested in a VM: a fresh install, to a later day and back, a rolling package that
 needs newer libraries, CachyOS's kernel of that day, and back to the newest.
 
-### Found in Bedrock Linux, not sent upstream yet
+### Found in Bedrock Linux
 
-| In 0.7.31 | What the engine does meanwhile |
+| In 0.7.31 | Meanwhile |
 |---|---|
-| `brl remove --disable` is documented but refused: the option list in `brl-remove` leaves it out. `-d` works. | Uses `-d`. |
-| `/etc` sometimes fails while something else changes it: `close` says "bad file descriptor", and a read can get an I/O error. In `src/etcfs/etcfs.c`, `m_opendir` closes the same descriptor twice (`close(fd); closedir(d);`), and the second takes one that another thread just opened. systemd aborts on such a `close`, which freezes the computer until it's switched off (seen once, during `systemctl daemon-reload`). | Nothing yet. The fix is to leave out the `close(fd)`; `master` has the same line. |
-| `brl fetch` checks checksums against an index it never verifies, and Debian's comes over HTTP. | Builds what it can itself, with signatures checked, and warns before a fetch. |
+| `brl remove --disable` is documented but refused: the option list in `brl-remove` leaves it out. `-d` works. | Not sent upstream yet. The engine uses `-d`. |
+| `/etc` sometimes fails while something else uses it: `close` says "bad file descriptor", reads get I/O errors, replacing `passwd` fails, and now and then a program reads another file's contents. `src/etcfs/etcfs.c` closes some descriptors twice, and the second takes one that another thread just opened. systemd aborts on such a `close`, which freezes the computer (seen once, during `systemctl daemon-reload`). [Issue 334](https://github.com/bedrocklinux/bedrocklinux-userland/issues/334) reports the ones in `m_opendir` and `m_readdir`. Our [pull request 339](https://github.com/bedrocklinux/bedrocklinux-userland/pull/339) (2026-12-24, branch `etcfs-double-close` of github.com/thanthal1/bedrocklinux-userland) also fixes `m_rename`, which gives more errors. | Fixed on the ISO: `iso/bedrock/etcfs-double-close.patch`. `iso/bedrock/test.sh` shows whether a release still needs it. A later `brl update` to a release without the fix would bring the bug back. |
+| `brl fetch` checks checksums against an index it never verifies, and Debian's comes over HTTP. | Not sent upstream yet. The engine builds what it can itself, with signatures checked, and warns before a fetch. |
 
 ## Repo layout
 

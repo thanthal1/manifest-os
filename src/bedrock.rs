@@ -22,6 +22,8 @@
 //! It checks nothing about PID 1 or chroots, so it runs inside `arch-chroot`.
 //! Bedrock's userland is GPL-2.0. Manifest OS never vendors it: the ISO build
 //! downloads the pinned release script ([`VERSION`]) and the installer runs it.
+//! Fixes that Bedrock hasn't released yet are patches in `iso/bedrock/`, each
+//! saying what it waits for upstream; the ISO build puts them in that script.
 
 use crate::events::{self, step};
 use anyhow::{bail, Context, Result};
@@ -29,7 +31,8 @@ use manifest::exec::Ctx;
 use std::path::Path;
 
 /// The Bedrock release the ISO bakes in. Bump it together with the checksum
-/// pin in `iso/bedrock.sha256`.
+/// pin in `iso/bedrock.sha256` and the commit in `iso/bedrock/build.sh`, and
+/// delete the patches there that it has.
 pub const VERSION: &str = "0.7.31";
 
 /// Where `iso/build.sh` puts the release script on the live ISO.

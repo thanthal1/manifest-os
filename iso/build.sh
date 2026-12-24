@@ -128,8 +128,20 @@ else
     printf '%s bedrock-linux-%s-x86_64.sh\n' "$bedrock_sum" "$bedrock_version" > "$bedrock_pin"
     echo "NOTE: recorded the Bedrock $bedrock_version checksum in iso/bedrock.sha256 — review and commit it." >&2
 fi
-install -Dm755 "$bedrock_cache" "$profile/airootfs/usr/share/manifest-os/bedrock/bedrock-linux-x86_64.sh"
-echo "baked in: Bedrock Linux $bedrock_version installer ($bedrock_sum)"
+# Fixes Bedrock hasn't released yet go into that installer (iso/bedrock/build.sh).
+# The result is kept until the release, a patch or the script changes.
+bedrock_installer="$bedrock_cache"
+bedrock_patches=("$here"/bedrock/*.patch)
+if [[ -e ${bedrock_patches[0]} ]]; then
+    bedrock_key="$(cat "$bedrock_cache" "$here/bedrock/build.sh" "${bedrock_patches[@]}" | sha256sum | cut -c1-12)"
+    bedrock_installer="$here/cache/bedrock-linux-$bedrock_version-x86_64-patched-$bedrock_key.sh"
+    if [[ ! -s $bedrock_installer ]]; then
+        echo "building Bedrock $bedrock_version with ${#bedrock_patches[@]} patch(es) from iso/bedrock (about a minute)"
+        "$here/bedrock/build.sh" "$bedrock_cache" "$bedrock_installer"
+    fi
+fi
+install -Dm755 "$bedrock_installer" "$profile/airootfs/usr/share/manifest-os/bedrock/bedrock-linux-x86_64.sh"
+echo "baked in: $(basename "$bedrock_installer"), from Bedrock's release ($bedrock_sum)"
 
 # Ship the example manifests so `manifest-os provision` can install them by name.
 # Clean the bundle dir FIRST: install(1) only ever *adds* files, so without
