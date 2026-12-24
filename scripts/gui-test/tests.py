@@ -413,7 +413,7 @@ def snapshots(app):
     app.says("2 changes since the last snapshot")
     app.says("The last setup didn't finish")
     app.says("Didn't finish, 20 December 2026, 09:30")
-    app.says("2 things left from an earlier setup")
+    app.says("2 things not in your setup")
     app.says("Saved automatically, 12 December 2026, 09:30")
     app.shot("snapshots")
     app.button("Save Snapshot…")

@@ -362,8 +362,8 @@ impl App {
         }
         if !view.left.is_empty() {
             let left = adw::ExpanderRow::builder()
-                .title(format!("{} left from an earlier setup", count(view.left.len(), "thing", "things")))
-                .subtitle("Still on this computer, but not part of your setup now.")
+                .title(format!("{} not in your setup", count(view.left.len(), "thing", "things")))
+                .subtitle("From an earlier setup, or added by hand. They can stay.")
                 .build();
             for l in &view.left {
                 left.add_row(&info_row(&l.detail, &l.category));

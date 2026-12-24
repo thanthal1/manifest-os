@@ -86,7 +86,8 @@ overwrite it.
 
 What leaves the manifest leaves the system too, where it gives access or runs by
 itself: `sudo`, services, printing, `zram`, boot settings. Apps, accounts and files
-stay, and `manifest diff` lists them. The rules are in the engine's
+stay, and `manifest diff` lists them. `sync` never writes apps into the manifest,
+unless it's asked to with `--keep-apps`. The rules are in the engine's
 `src/leftovers.rs`. An apply is in the history from when it begins, as `unfinished`
 until it's done, so one that fails is known and can be undone.
 
