@@ -96,13 +96,11 @@ password, and asks for one to change anything.
 - **Updates:** holding every package at its version, and going back to the
   versions from before an update.
 
-It's a pacman package of its own (`packaging/build-snapshots.sh`), meant for the
-engine's repository. **It isn't published yet, so no install has it.** Once it is,
-`assets/base.json` adds it to every setup with a desktop:
-
-```json
-"conditional": [{ "when": { "has_desktop": true }, "packages": ["manifest-snapshots"] }]
-```
+It's a pacman package of its own, and `assets/base.json` adds it to every setup
+with a desktop. It's served from the engine's repository, so to publish a new one
+put both packages in one empty folder: `packaging/build-snapshots.sh DIR` here and
+`packaging/build.sh DIR` in `manifest`, then `packaging/repo.sh` and
+`packaging/publish.sh` there. The repository's list has only what's in that folder.
 
 Not ported from `main`'s app, each for a reason:
 
@@ -129,7 +127,7 @@ the installer only writing the field into the staged manifest:
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
 | `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
-| `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest will ask for it once it's published. See [System Snapshots](#system-snapshots). |
+| `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
 | `enable_dual_boot` (os-prober) | a `boot` option |
 
 When you touch one of these, move it into the engine instead of extending it here.

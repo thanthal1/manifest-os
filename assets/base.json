@@ -24,6 +24,9 @@
     ]
   },
   "packages": ["manifest"],
+  "conditional": [
+    { "when": { "has_desktop": true }, "packages": ["manifest-snapshots"] }
+  ],
   "bedrock": {
     "init": {
       "timeout": 0

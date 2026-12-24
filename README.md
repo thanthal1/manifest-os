@@ -117,14 +117,13 @@ a sandbox with made-up disks, and checks that `provision` accepts the plan.
 **Done — System Snapshots** (`manifest-snapshots`), the installed system's app for
 saving the setup and going back to an earlier one, on the engine's own history.
 [HANDOFF.md](HANDOFF.md#system-snapshots) says how it works and what it doesn't
-have yet. It becomes part of every install with a desktop once its package is
-published.
+have yet. It's part of every install with a desktop.
 
 **Next, in order:**
 
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
-   Bedrock's boot menu setting, compressed swap, clock sync and SSD trimming so
-   far), layered under every chosen setup: System Snapshots, once published.
+   Bedrock's boot menu setting, compressed swap, clock sync, SSD trimming and
+   System Snapshots so far), layered under every chosen setup.
 2. **The rest of `main`'s drift, row by row**: NVIDIA, printing, autologin,
    network, os-prober. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in

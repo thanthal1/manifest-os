@@ -288,6 +288,7 @@ grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time 
 grep -q '^check boot-menu-wait=0$' <<<"$report" || problems+=("Bedrock's settings weren't applied")
 grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited at Bedrock's menu")
 grep -q '^check by-hand=$' <<<"$report" || problems+=("a new system says it was changed by hand")
+grep -Eq '^check desktop=(yes snapshots-app=yes|no snapshots-app=no)$' <<<"$report" || problems+=("System Snapshots goes with a desktop, and only with one")
 grep -q '^check engine=manifest 0$' <<<"$report" || problems+=("the engine isn't pacman's alone, so updates won't reach it")
 grep -q '^check online=yes$' <<<"$report" || problems+=("the installed system isn't online")
 grep -q '^check history=yes$' <<<"$report" || problems+=("the applied manifest wasn't recorded, so there's no rollback")
