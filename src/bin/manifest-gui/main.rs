@@ -1142,7 +1142,7 @@ impl LayoutRows {
         let filesystem = adw::ComboRow::builder().title("Filesystem").model(&gtk::StringList::new(&names)).build();
         let describe = |f: Filesystem| match f {
             Filesystem::Ext4 => "The usual choice",
-            Filesystem::Btrfs => "Compresses files, and notices damaged ones",
+            Filesystem::Btrfs => "The boot menu can go back to before an update. Compresses files",
             Filesystem::Xfs => "Fast with large files. Can't be made smaller later",
         };
         let all = filesystems.clone();

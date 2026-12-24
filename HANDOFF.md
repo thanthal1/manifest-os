@@ -204,6 +204,23 @@ Test: `scripts/vm-test.sh --secure-boot [--beside windows]`, on firmware with
 Microsoft's certificates. It types the code on the real blue screen. **No real
 computer has tried it yet**, nor an NVIDIA card with it on.
 
+### Restore points
+
+With btrfs the boot menu lists the system as it was before each of the last five
+updates. The engine does it (`system.restore_points`; `restore.rs` there has the
+design, its README what a person sees). Ours is the disk: `src/storage.rs` puts
+the system in the subvolume `@` with `/home` in `@home`, leaves `/`'s subvolume
+out of `fstab`, since the boot entry says which one it is, and makes the EFI
+partition 2 GB for the kernels. `src/plan.rs` writes the field.
+
+- Bedrock doesn't mind: its strata are inside the subvolume and go back too.
+- A system installed on btrfs before this isn't in a subvolume. The engine says
+  so and makes no points there; it takes a new install.
+- System Snapshots doesn't show the points yet (`manifest restore-points list` is
+  JSON, and needs root).
+- Going back by itself after a start that failed isn't there. systemd-boot can
+  count tries.
+
 ### Beside another system
 
 The plan's `alongside` keeps what's on the disk (`src/alongside.rs`, whose
@@ -324,6 +341,7 @@ needs newer libraries, CachyOS's kernel of that day, and back to the newest.
 |---|---|
 | `brl remove --disable` is documented but refused: the option list in `brl-remove` leaves it out. `-d` works. | Not sent upstream yet. The engine uses `-d`. |
 | `/etc` sometimes fails while something else uses it: `close` says "bad file descriptor", reads get I/O errors, replacing `passwd` fails, and now and then a program reads another file's contents. `src/etcfs/etcfs.c` closes some descriptors twice, and the second takes one that another thread just opened. systemd aborts on such a `close`, which freezes the computer (seen once, during `systemctl daemon-reload`). [Issue 334](https://github.com/bedrocklinux/bedrocklinux-userland/issues/334) reports the ones in `m_opendir` and `m_readdir`. Our [pull request 339](https://github.com/bedrocklinux/bedrocklinux-userland/pull/339) (2026-12-24, branch `etcfs-double-close` of github.com/thanthal1/bedrocklinux-userland) also fixes `m_rename`, which gives more errors. | Fixed on the ISO: `iso/bedrock/etcfs-double-close.patch`. `iso/bedrock/test.sh` shows whether a release still needs it. A later `brl update` to a release without the fix would bring the bug back. |
+| The installer refuses btrfs if anything in `/boot` has "grub" in its name. With Secure Boot, shim only starts a file called `grubx64.efi`, which for us is systemd-boot. | Not sent upstream yet. `iso/bedrock/shim-is-not-grub.patch` has it look inside. Until 2026-12-24 btrfs with Secure Boot couldn't be installed. |
 | `brl fetch` checks checksums against an index it never verifies, and Debian's comes over HTTP. | Not sent upstream yet. The engine builds what it can itself, with signatures checked, and warns before a fetch. |
 
 ## Repo layout

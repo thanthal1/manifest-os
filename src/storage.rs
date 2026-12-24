@@ -23,6 +23,10 @@
 //! `/` is a folder of the disk's filesystem, and grub-mkconfig takes that
 //! folder for a btrfs subvolume to mount as root; the next GRUB update would
 //! leave the system unable to boot. Bedrock's installer refuses the pair.
+//!
+//! The engine can keep restore points on btrfs (`system.restore_points`): copies
+//! of the system the boot menu lists. So the system is in a subvolume, `@`, with
+//! `/home` outside it, and the ESP has room for the kernels of those copies.
 
 use crate::alongside::{self, Alongside};
 use crate::events::step;
@@ -84,6 +88,9 @@ pub const MIN_ROOT_GB: u32 = 18;
 pub const MIN_HOME_GB: u32 = 5;
 /// `/boot`, and what LUKS and LVM keep for themselves.
 const OVERHEAD_GB: u32 = 2;
+/// The ESP in MiB. On btrfs it also holds the kernels of the restore points.
+const ESP: u64 = 550;
+const ESP_BTRFS: u64 = 2048;
 const MIN_PASSPHRASE: usize = 8;
 
 /// What's wrong with a disk passphrase, if anything, as a person would read
@@ -120,7 +127,8 @@ impl Storage {
             return None;
         }
         let disk = disk_bytes / 1_000_000_000;
-        let taken = u64::from(OVERHEAD_GB) + u64::from(self.swap_gb.unwrap_or(0));
+        let esp = if self.filesystem == Filesystem::Btrfs { 2 } else { 0 };
+        let taken = u64::from(OVERHEAD_GB) + esp + u64::from(self.swap_gb.unwrap_or(0));
         let left = disk.saturating_sub(taken);
         match self.root_gb {
             Some(root) if root < MIN_ROOT_GB => Some(format!("The system needs at least {MIN_ROOT_GB} GB.")),
@@ -197,7 +205,7 @@ fn volumes(s: &Storage) -> Vec<Slot> {
 fn partitions(s: &Storage, uefi: bool) -> Vec<Slot> {
     let mut out = Vec::new();
     if uefi {
-        out.push((Role::Esp, Some(550)));
+        out.push((Role::Esp, Some(if s.filesystem == Filesystem::Btrfs { ESP_BTRFS } else { ESP })));
     } else if s.passphrase.is_some() || s.filesystem != Filesystem::Ext4 {
         out.push((Role::Boot, Some(1024)));
     }
@@ -241,6 +249,16 @@ fn part_path(disk: &str, n: usize) -> String {
 
 /// The name the opened container goes by, here and on the installed system.
 const CRYPT_NAME: &str = "cryptroot";
+
+/// The subvolumes on btrfs.
+const SYSTEM: &str = "@";
+const HOME: &str = "@home";
+
+/// `genfstab` for what [`prepare`] mounted. On btrfs `/` goes without its
+/// subvolume: the boot entry names it, and a restore point has another one but
+/// the same fstab.
+pub const FSTAB: &str = r#"set -e
+genfstab -U /mnt | sed -E '/^[^#[:space:]]+[[:space:]]+\/[[:space:]]+btrfs[[:space:]]/s/,?subvol(id)?=[^,[:space:]]+//g' >> /mnt/etc/fstab"#;
 
 /// Lay out `disk` and mount it at /mnt, ready for the base system: the whole
 /// disk, erased, or the room `beside` what's on it.
@@ -299,9 +317,24 @@ pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: 
     // The type is given: `mount` guesses by reading the start of the partition,
     // which just after formatting can still show what was there before.
     let fstype = storage.filesystem.fstype();
-    let options = if storage.filesystem == Filesystem::Btrfs { "compress=zstd:1" } else { "defaults" };
+    let btrfs = storage.filesystem == Filesystem::Btrfs;
+    let options = if btrfs { "compress=zstd:1" } else { "defaults" };
+    // `/home` is a subvolume too, unless it has a partition.
+    let home_inside = btrfs && storage.root_gb.is_none();
     for (role, dev) in devices.iter().filter(|(r, _)| *r == Role::Root).chain(devices.iter().filter(|(r, _)| *r != Role::Root)) {
         match role {
+            Role::Root if btrfs => {
+                ctx.sudo("mount", &["-t", fstype, dev, "/mnt"])?;
+                ctx.sudo("btrfs", &["subvolume", "create", &format!("/mnt/{SYSTEM}")])?;
+                if home_inside {
+                    ctx.sudo("btrfs", &["subvolume", "create", &format!("/mnt/{HOME}")])?;
+                }
+                ctx.sudo("umount", &["/mnt"])?;
+                ctx.sudo("mount", &["-t", fstype, "-o", &format!("{options},subvol={SYSTEM}"), dev, "/mnt"])?;
+                if home_inside {
+                    ctx.sudo("mount", &["--mkdir", "-t", fstype, "-o", &format!("{options},subvol={HOME}"), dev, "/mnt/home"])?;
+                }
+            }
             Role::Root => ctx.sudo("mount", &["-t", fstype, "-o", options, dev, "/mnt"])?,
             Role::Home => ctx.sudo("mount", &["--mkdir", "-t", fstype, "-o", options, dev, "/mnt/home"])?,
             // FAT has no owners. systemd-boot keeps its random seed here, so
@@ -482,12 +515,27 @@ mod tests {
         let problem = |json: &str, gb: u64, uefi: bool| storage(json).problem(gb * GB, uefi).unwrap_or_default();
         assert!(problem(r#"{"filesystem":"btrfs"}"#, 500, false).contains("UEFI"));
         assert_eq!(problem(r#"{"filesystem":"btrfs"}"#, 500, true), "");
+        assert_eq!(problem(r#"{"root_gb":60,"swap_gb":30}"#, 98, true), "");
+        assert!(problem(r#"{"root_gb":60,"swap_gb":30,"filesystem":"btrfs"}"#, 98, true).contains("/home"));
         assert!(problem(r#"{"passphrase":"short"}"#, 500, true).contains("8 characters"));
         assert!(problem(r#"{"passphrase":"pässwörter"}"#, 500, true).contains("unaccented"));
         assert!(problem(r#"{"swap_gb":10}"#, 25, true).contains("swap partition smaller"));
         assert!(problem(r#"{"root_gb":10}"#, 500, true).contains("at least 18 GB"));
         assert!(problem(r#"{"root_gb":95}"#, 100, true).contains("/home"));
         assert_eq!(problem(r#"{"root_gb":60,"swap_gb":8}"#, 100, true), "");
+    }
+
+    #[test]
+    fn fstab_leaves_out_which_subvolume_the_system_is() {
+        let filter = FSTAB.split_once("| ").unwrap().1.split_once(" >>").unwrap().0;
+        let run = |line: &str| {
+            let script = format!("printf '%s\\n' '{line}' | {filter}");
+            String::from_utf8(std::process::Command::new("bash").args(["-c", &script]).output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(run("UUID=a\t/\tbtrfs\trw,relatime,compress=zstd:1,subvol=/@\t0 0"), "UUID=a\t/\tbtrfs\trw,relatime,compress=zstd:1\t0 0\n");
+        assert_eq!(run("UUID=a / btrfs rw,subvolid=256,subvol=/@ 0 0"), "UUID=a / btrfs rw 0 0\n");
+        let home = "UUID=a /home btrfs rw,subvol=/@home 0 0";
+        assert_eq!(run(home).trim(), home);
     }
 
     /// The drop-in is bash that mkinitcpio sources after its own config.

@@ -13,6 +13,9 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// How many restore points a system on btrfs keeps, if its setup doesn't say.
+const RESTORE_POINTS: u32 = 5;
+
 /// What Manifest OS itself puts under every setup (its name and logo, and no
 /// wait at Bedrock's boot menu), as a manifest like any other. A setup that
 /// declares the same thing wins.
@@ -111,6 +114,12 @@ impl InstallPlan {
                 if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
                     notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
                 }
+            }
+            // The setup's own say comes first, 0 included.
+            let system = obj.entry("system").or_insert_with(|| serde_json::json!({}));
+            if let Some(system) = system.as_object_mut().filter(|s| !s.contains_key("restore_points")) {
+                system.insert("restore_points".into(), RESTORE_POINTS.into());
+                notes.push(format!("the boot menu keeps the system as it was before the last {RESTORE_POINTS} updates"));
             }
         }
 
@@ -355,8 +364,11 @@ mod tests {
         for raw in [r#"{"schema_version":"1.0.0"}"#, r#"{"schema_version":"1.0.0","boot":{"loader":"grub","timeout":3}}"#] {
             let m = plan.installed_manifest(raw, &[]).unwrap();
             assert_eq!(m["boot"]["loader"], "systemd-boot");
+            assert_eq!(m["system"]["restore_points"], RESTORE_POINTS);
             assert!(!m.to_string().contains("horse"));
         }
+        let own = plan.installed_manifest(r#"{"schema_version":"1.0.0","system":{"restore_points":0}}"#, &[]).unwrap();
+        assert_eq!(own["system"]["restore_points"], 0);
     }
 
     #[test]

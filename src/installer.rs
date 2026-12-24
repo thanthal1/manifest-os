@@ -116,7 +116,7 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &C
     // 3. The base.
     stage(3);
     pacstrap(&crate::storage::packages(&plan.storage), loaded.repos.snapshot.as_deref(), ctx)?;
-    ctx.shell("genfstab -U /mnt >> /mnt/etc/fstab", true)?;
+    ctx.shell(crate::storage::FSTAB, true)?;
 
     // 4. The manifest.
     stage(4);
