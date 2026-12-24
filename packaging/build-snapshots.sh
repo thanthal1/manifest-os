@@ -33,7 +33,9 @@ pkgver="$version.r$(git -C "$src" rev-list --count HEAD).g$(git -C "$src" rev-pa
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 cp "$src/packaging/snapshots/PKGBUILD" "$work/"
-(cd "$work" && MANIFEST_SRC="$src" MANIFEST_BIN="$bin" MANIFEST_PKGVER="$pkgver" PKGEXT=.pkg.tar.zst \
+# PACMAN=true: makepkg asks it what's installed, to list all of this computer's
+# packages in the one it makes, which is for anyone to download.
+(cd "$work" && PACMAN=true MANIFEST_SRC="$src" MANIFEST_BIN="$bin" MANIFEST_PKGVER="$pkgver" PKGEXT=.pkg.tar.zst \
     PKGDEST="$work" SRCDEST="$work" BUILDDIR="$work" makepkg --nodeps --force) >&2
 install -m644 -t "$out" "$work"/*.pkg.tar.zst
 echo "$out/manifest-snapshots-$pkgver-1-x86_64.pkg.tar.zst"
