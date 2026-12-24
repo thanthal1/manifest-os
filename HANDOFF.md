@@ -182,6 +182,22 @@ Tests: `scripts/vm-test/disks.sh` (the disk's part, two minutes, no network) and
 its partition layout and filesystems, made with the free tools, with a stand-in
 for its boot loader. **A real Windows hasn't been tried yet.**
 
+The first try on a real computer, in order:
+
+1. Copy off what only that computer has. On the development laptop that's the
+   package signing key (see [Updates](#updates)): without it no update can be
+   signed.
+2. Secure Boot off in the firmware settings, before installing Windows. GRUB
+   isn't signed. Switched off later, Windows can ask for its BitLocker key.
+3. Install Windows. Either let it take the whole disk, or leave part of it
+   unallocated: Manifest OS can use free space without touching Windows.
+4. In Windows, check that Device encryption (Settings, Privacy & security) is
+   off, let updates finish, and choose Restart, not Shut down.
+5. Start from the Manifest OS stick and choose "Keep Windows" or "Use the free
+   space".
+6. Afterwards check that both start from the menu, both show the right time, and
+   Windows is still fine after its next update.
+
 ### Printing
 
 `"printing": "auto"` in the base manifest: with a desktop, the engine installs
