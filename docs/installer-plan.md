@@ -98,7 +98,7 @@ Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
 |---|---|
 | Shows | Every disk the system could be installed to, with its model, size and what's on it now: each partition's label and filesystem, and any operating system found ("Windows 11, 120 GB used"). The disk the live system booted from isn't listed. |
 | Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. `alongside`: where on it, if what's there stays. `storage`: the layout (docs/front-ends.md). |
-| Now | Erases the whole disk, or keeps what's on it ("What's on it now", shown when there's a system to keep: nothing is chosen until the person chooses). Under that, "Layout": encryption, a separate `/home`, a swap partition and the filesystem, all off by default. The layouts are described in `src/storage.rs`. Under that, on UEFI, "Work with Secure Boot": fixed on when the computer has it on, off otherwise. |
+| Now | Erases the whole disk, or keeps what's on it ("What's on it now", shown when there's a system to keep: nothing is chosen until the person chooses). Under that, "Layout": encryption, a separate `/home`, a swap partition, all off by default, and the filesystem: btrfs, or ext4 on BIOS and when another system stays, until the person picks one. The layouts are described in `src/storage.rs`. Under that, on UEFI, "Work with Secure Boot": fixed on when the computer has it on, off otherwise. |
 | Later (needed, step 8 below) | RAID1: a plan field, a page option and a VM test, through Bedrock's conversion too. |
 | Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
 
@@ -609,7 +609,7 @@ Each step ends with the VM test passing and a commit.
 7. **The GUI install test** (1.10). Decide D11 first.
 8. **Storage options** (1.4). Done: the filesystem (ext4, btrfs, XFS), a swap
    partition, a separate `/home`, and encryption, which puts LVM inside LUKS.
-   btrfs uses systemd-boot and needs UEFI, because Bedrock and GRUB don't
+   btrfs is the default where it can be. It uses systemd-boot and needs UEFI, because Bedrock and GRUB don't
    work together on it. `scripts/vm-test.sh --storage` tests a layout. Still
    to do before a release: RAID1. Installing beside another system is done
    (HANDOFF.md, "Beside another system"). Port RAID1 from `main`'s

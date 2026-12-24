@@ -75,6 +75,10 @@ mkdir -p "$out/http"
 # A field of the storage plan, empty if it isn't set.
 stored() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("" if v is None else v)' "$storage" "$1"; }
 passphrase="$(stored passphrase)" filesystem="$(stored filesystem)"
+# Left out, the installer picks: btrfs alone on UEFI, else ext4.
+if [[ -z $filesystem ]]; then
+    if [[ $firmware == uefi && -z $beside ]]; then filesystem=btrfs; else filesystem=ext4; fi
+fi
 printf '%s\n' "$storage" >"$out/http/storage.json"
 case "$beside" in
     "") ;;
@@ -399,12 +403,12 @@ if ((secure)); then
     ! grep -aq 'prohibited by secure boot policy' "$out/boot.log" || problems+=("GRUB wants something that isn't in its signed copy")
 fi
 # The disk's layout.
-grep -q "^check root=${filesystem:-ext4} on " <<<"$report" || problems+=("root isn't ${filesystem:-ext4}")
+grep -q "^check root=$filesystem on " <<<"$report" || problems+=("root isn't $filesystem")
 swap="$(sed -n 's/^check swap=//p' <<<"$report")"
 [[ $swap == *zram0* ]] || problems+=("no compressed swap")
 [[ -z $(stored swap_gb) ]] || (($(wc -w <<<"$swap") >= 2)) || problems+=("the swap partition isn't in use")
 if [[ -n $(stored root_gb) ]]; then
-    grep -q "^check separate-home=${filesystem:-ext4}$" <<<"$report" || problems+=("/home isn't its own filesystem")
+    grep -q "^check separate-home=$filesystem$" <<<"$report" || problems+=("/home isn't its own filesystem")
 fi
 if [[ -n $passphrase ]]; then
     grep -Eq '^check root=.* on lvm crypt part disk $' <<<"$report" || problems+=("root isn't on the encrypted disk")

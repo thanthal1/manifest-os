@@ -1088,6 +1088,8 @@ struct LayoutRows {
     swap_size: gtk::SpinButton,
     filesystem: adw::ComboRow,
     filesystems: Vec<Filesystem>,
+    /// Whether the person picked it. Until then it's what suits the disk.
+    picked: Rc<Cell<bool>>,
     /// The sizes last filled in for the chosen disk, for the system and swap.
     suggested: std::cell::Cell<(u32, u32)>,
 }
@@ -1141,17 +1143,19 @@ impl LayoutRows {
         let names: Vec<&str> = filesystems.iter().map(|f| f.name()).collect();
         let filesystem = adw::ComboRow::builder().title("Filesystem").model(&gtk::StringList::new(&names)).build();
         let describe = |f: Filesystem| match f {
-            Filesystem::Ext4 => "The usual choice",
+            Filesystem::Ext4 => "Simple and proven. Works beside another system",
             Filesystem::Btrfs => "The boot menu can go back to before an update. Compresses files",
             Filesystem::Xfs => "Fast with large files. Can't be made smaller later",
         };
-        let all = filesystems.clone();
-        filesystem.connect_selected_notify(move |row| {
-            row.set_subtitle(all.get(row.selected() as usize).map(|f| describe(*f)).unwrap_or_default());
-        });
-        let chosen = filesystems.iter().position(|f| *f == from.filesystem).unwrap_or(0);
+        let chosen = filesystems.iter().position(|f| *f == from.kind()).unwrap_or(0);
         filesystem.set_subtitle(describe(filesystems[chosen]));
         filesystem.set_selected(chosen as u32);
+        let picked = Rc::new(Cell::new(from.filesystem.is_some()));
+        let (all, by_person) = (filesystems.clone(), picked.clone());
+        filesystem.connect_selected_notify(move |row| {
+            row.set_subtitle(all.get(row.selected() as usize).map(|f| describe(*f)).unwrap_or_default());
+            by_person.set(true);
+        });
 
         let group = adw::PreferencesGroup::builder().title("Layout").build();
         group.add(&encrypt);
@@ -1160,7 +1164,7 @@ impl LayoutRows {
         group.add(&filesystem);
         // Sizes picked on an earlier visit aren't suggestions: 0 matches none.
         let suggested = std::cell::Cell::new((from.root_gb.map_or(80, |_| 0), from.swap_gb.map_or(8, |_| 0)));
-        LayoutRows { group, encrypt, passphrase, confirm, home, root_size, swap, swap_size, filesystem, filesystems, suggested }
+        LayoutRows { group, encrypt, passphrase, confirm, home, root_size, swap, swap_size, filesystem, filesystems, picked, suggested }
     }
 
     /// Fill in sizes that suit a disk, except where the person has set one.
@@ -1174,6 +1178,18 @@ impl LayoutRows {
             self.swap_size.set_value(f64::from(fitting.1));
         }
         self.suggested.set((if root == 0 { 0 } else { fitting.0 }, if swap == 0 { 0 } else { fitting.1 }));
+    }
+
+    /// Show the filesystem that suits what's chosen above, unless the person
+    /// picked one.
+    fn suggest_filesystem(&self, suits: Filesystem) {
+        if self.picked.get() {
+            return;
+        }
+        if let Some(n) = self.filesystems.iter().position(|f| *f == suits) {
+            self.filesystem.set_selected(n as u32);
+        }
+        self.picked.set(false);
     }
 
     /// What's chosen, or why it can't be used. Sizes are checked against the
@@ -1194,7 +1210,7 @@ impl LayoutRows {
             None
         };
         Ok(Storage {
-            filesystem: self.filesystems.get(self.filesystem.selected() as usize).copied().unwrap_or_default(),
+            filesystem: self.filesystems.get(self.filesystem.selected() as usize).copied().filter(|_| self.picked.get()),
             passphrase,
             root_gb: self.home.enables_expansion().then(|| self.root_size.value() as u32),
             swap_gb: self.swap.enables_expansion().then(|| self.swap_size.value() as u32),
@@ -1339,6 +1355,9 @@ impl DiskPicker {
         if let Some((disk, beside)) = place {
             let bytes = beside.as_ref().and_then(|b| b.bytes(disk).ok()).unwrap_or(disk.size_bytes);
             self.layout.suggest(bytes);
+            let kept = !live::systems_kept(&self.disks.borrow(), &disk.path, beside.is_some()).is_empty();
+            let uefi = manifest_os::installer::is_uefi();
+            self.layout.suggest_filesystem(Storage::suggested_filesystem(uefi, beside.is_some() || kept));
             self.warning.set_text(&match beside {
                 Some(_) => KEEP_WARNING.to_string(),
                 None => erase_warning(disk),
@@ -1597,6 +1616,12 @@ const PLAN_FILE: &str = "/run/manifest-os/plan.json";
 const MASK: &str = "••••••";
 
 impl Choices {
+    /// Whether Manifest OS's boot menu can list the systems that stay: only
+    /// GRUB can, and btrfs doesn't start with it.
+    fn menu_lists_others(&self) -> bool {
+        self.plan().storage.kind() != Filesystem::Btrfs
+    }
+
     fn plan(&self) -> manifest_os::plan::InstallPlan {
         manifest_os::plan::InstallPlan {
             disk: self.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default(),
@@ -1610,6 +1635,7 @@ impl Choices {
             secure_boot: self.secure_boot.then_some(true),
             mirror: None,
         }
+        .settled(manifest_os::installer::is_uefi(), &self.kept)
     }
 }
 
@@ -1681,14 +1707,20 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         let row = info_row(&d.title(), &choices.alongside.as_ref().map_or_else(|| erase_warning(d), |b| keep_summary(d, b)));
         row.add_prefix(&gtk::Image::from_icon_name("drive-harddisk-symbolic"));
         group.add(&row);
-        group.add(&info_row("Layout", &choices.storage.summary()));
+        group.add(&info_row("Layout", &choices.plan().storage.summary()));
         if choices.alongside.is_some() {
             let row = info_row("Before you install", KEEP_WARNING);
             row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
             group.add(&row);
         }
         if !choices.kept.is_empty() {
-            group.add(&info_row("Starting the computer", &format!("A menu lets you choose between Manifest OS and {}.", choices.kept.join(", "))));
+            let others = choices.kept.join(", ");
+            let how = if choices.menu_lists_others() {
+                format!("A menu lets you choose between Manifest OS and {others}.")
+            } else {
+                format!("With btrfs, Manifest OS's menu can't list {others}. Choose that in the computer's own boot menu.")
+            };
+            group.add(&info_row("Starting the computer", &how));
         }
         if choices.secure_boot {
             group.add(&info_row("Secure Boot", "The first start shows a blue screen that asks for a code. You'll get the code here when the install is done."));
@@ -2014,7 +2046,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                     let _ = std::fs::remove_file(PLAN_FILE);
                     let touched = current >= 2;
                     let next = match outcome.take() {
-                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &choices.kept, key_code.as_deref(), &warnings),
+                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &choices.kept, choices.menu_lists_others(), key_code.as_deref(), &warnings),
                         Some(Outcome::Failed(message)) => {
                             failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &choices, touched))
                         }
@@ -2064,10 +2096,10 @@ fn last_lines(text: &str, n: usize) -> String {
 // Done, or failed
 // ---------------------------------------------------------------------------
 
-/// `kept` are the systems that stayed, `code` what the first start asks for
+/// `kept` are the systems that stayed, `listed` whether the boot menu has them, `code` what the first start asks for
 /// ([`manifest::secureboot`]), and `warnings` what the install carried on
 /// without, each saying what to do.
-fn done_page(setup: &str, kept: &[String], code: Option<&str>, warnings: &[String]) -> adw::NavigationPage {
+fn done_page(setup: &str, kept: &[String], listed: bool, code: Option<&str>, warnings: &[String]) -> adw::NavigationPage {
     let restart = pill("Restart", true);
     restart.connect_clicked(|b| {
         b.set_sensitive(false);
@@ -2102,7 +2134,8 @@ fn done_page(setup: &str, kept: &[String], code: Option<&str>, warnings: &[Strin
     }
     if !kept.is_empty() {
         let checks = if kept.iter().any(|s| s == "Windows") { " Windows may check its drive the first time it starts. Let it finish." } else { "" };
-        let text = format!("To start {} instead, pick it from the menu that shows first.{checks}", kept.join(" or "));
+        let menu = if listed { "the menu that shows first" } else { "the computer's own boot menu" };
+        let text = format!("To start {} instead, pick it from {menu}.{checks}", kept.join(" or "));
         let label = gtk::Label::builder().label(text).wrap(true).justify(gtk::Justification::Center).build();
         below.append(&label);
     }

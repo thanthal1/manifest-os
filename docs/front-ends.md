@@ -94,7 +94,7 @@ error, so a typo fails loudly instead of being ignored.
 | `disk` | The whole disk to install to. It's **erased**, unless `alongside` is there. |
 | `mirror` | A package mirror to try before the others, as pacman writes one: `http://mirror.lan/$repo/os/$arch`. |
 | `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
-| `storage` | How it's laid out. Left out, or `{}`, it's one ext4 filesystem filling the disk. See below. |
+| `storage` | How it's laid out. Left out, or `{}`, it's one filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
 | `secure_boot` | `true` sets the system up to start with Secure Boot on (the manifest's `boot.secure_boot`). Left out, it's done if Secure Boot is on now (`manifest::secureboot::on()`), and then whatever this says: the computer wouldn't start it otherwise. |
 | `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |
@@ -105,7 +105,7 @@ error, so a typo fails loudly instead of being ignored.
 
 | Field | Meaning |
 |---|---|
-| `filesystem` | `ext4` (the default), `btrfs` or `xfs`, for the system and `/home`. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. |
+| `filesystem` | `btrfs`, `ext4` or `xfs`, for the system and `/home`. Left out, it's btrfs, or ext4 on BIOS and on a computer that keeps another system, on any of its disks. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. That can go back to before an update (`system.restore_points`), and can't list other systems. `InstallPlan::settled` fills it in, for a front-end that shows it. |
 | `passphrase` | Encrypt the disk (LUKS2), all but `/boot`. It's typed each time the computer starts. At least 8 characters, and only unaccented ones, since a bare console asks for it. |
 | `root_gb` | Give the system this much, and a separate `/home` the rest. |
 | `swap_gb` | Add a swap partition of this size, inside the encryption if there is any. Compressed swap in memory isn't a disk choice: Manifest OS's base manifest turns it on (`system.zram`). |

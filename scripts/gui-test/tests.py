@@ -260,8 +260,11 @@ def beside(gui):
         raise Failed("Continue works before it's said what happens to Windows")
     pick(gui, "Erase the whole disk")
     gui.says("Everything on Pretend NVMe (512 GB) will be erased, including Windows.")
+    gui.says("The boot menu can go back to before an update.")
     pick(gui, "Keep Windows")
     gui.says("What's on the disk stays.")
+    # The filesystem nobody picked follows: btrfs couldn't list Windows.
+    gui.says("Works beside another system")
     gui.shot("keep")
     # btrfs starts with systemd-boot, which can't list Windows.
     gui.choose("Filesystem", 1)
@@ -398,7 +401,9 @@ def setup(gui, stem):
     gui.page("Installed")
     got = plan()
     same("the manifest", got["manifest"], str(file))
-    same("the disk", got["disk"], "/dev/pretend1")
+    # Nobody chose a filesystem, and this one starts with UEFI. The tests on a
+    # BIOS computer get ext4.
+    same("the disk", (got["disk"], got["storage"]), ("/dev/pretend1", {"filesystem": "btrfs"}))
     accepted()
 
 

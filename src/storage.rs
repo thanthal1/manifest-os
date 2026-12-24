@@ -35,10 +35,9 @@ use manifest::exec::Ctx;
 use serde::{Deserialize, Serialize};
 
 /// The filesystem root and `/home` are made with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Filesystem {
-    #[default]
     Ext4,
     Btrfs,
     Xfs,
@@ -63,13 +62,15 @@ impl Filesystem {
     }
 }
 
-/// How the disk is laid out: the plan's `storage`. The default is one ext4
-/// root filling the disk. Sizes are in GB (powers of 1000), as disks are sold
+/// How the disk is laid out: the plan's `storage`. The default is one
+/// filesystem filling the disk. Sizes are in GB (powers of 1000), as disks are sold
 /// and as the front-ends show them.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Storage {
-    pub filesystem: Filesystem,
+    /// Left out, it's [`Storage::suggested_filesystem`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystem: Option<Filesystem>,
     /// Encrypt everything but `/boot` with this passphrase, typed at each
     /// start.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,13 +112,26 @@ pub fn passphrase_problem(passphrase: &str) -> Option<String> {
 }
 
 impl Storage {
+    /// The filesystem, where nobody chose one and it wasn't settled either
+    /// ([`crate::plan::InstallPlan::settled`]): the one that starts anywhere.
+    pub fn kind(&self) -> Filesystem {
+        self.filesystem.unwrap_or(Filesystem::Ext4)
+    }
+
+    /// What suits a computer when nobody says: btrfs, for the restore points in
+    /// its boot menu. That's systemd-boot, which needs UEFI and can't start
+    /// another system (`kept`), so those get ext4 and GRUB.
+    pub fn suggested_filesystem(uefi: bool, kept: bool) -> Filesystem {
+        if uefi && !kept { Filesystem::Btrfs } else { Filesystem::Ext4 }
+    }
+
     /// What's wrong with these choices for a disk this big, if anything, as a
     /// person would read it. `provision` checks this before touching anything.
     pub fn problem(&self, disk_bytes: u64, uefi: bool) -> Option<String> {
         if let Some(p) = self.passphrase.as_deref().and_then(passphrase_problem) {
             return Some(p);
         }
-        if self.filesystem == Filesystem::Btrfs && !uefi {
+        if self.kind() == Filesystem::Btrfs && !uefi {
             return Some("btrfs needs a computer that starts with UEFI. This one started in BIOS mode: choose ext4 or XFS.".into());
         }
         if self.swap_gb == Some(0) {
@@ -127,7 +141,7 @@ impl Storage {
             return None;
         }
         let disk = disk_bytes / 1_000_000_000;
-        let esp = if self.filesystem == Filesystem::Btrfs { 2 } else { 0 };
+        let esp = if self.kind() == Filesystem::Btrfs { 2 } else { 0 };
         let taken = u64::from(OVERHEAD_GB) + esp + u64::from(self.swap_gb.unwrap_or(0));
         let left = disk.saturating_sub(taken);
         match self.root_gb {
@@ -158,7 +172,7 @@ impl Storage {
     /// The layout in a line, for a review page: "ext4 · encrypted · 60 GB for
     /// the system, the rest for /home · 8 GB swap partition".
     pub fn summary(&self) -> String {
-        let mut out = vec![self.filesystem.name().to_string()];
+        let mut out = vec![self.kind().name().to_string()];
         out.push(if self.passphrase.is_some() { "encrypted".into() } else { "not encrypted".into() });
         if let Some(g) = self.root_gb {
             out.push(format!("{g} GB for the system, the rest for /home"));
@@ -205,8 +219,8 @@ fn volumes(s: &Storage) -> Vec<Slot> {
 fn partitions(s: &Storage, uefi: bool) -> Vec<Slot> {
     let mut out = Vec::new();
     if uefi {
-        out.push((Role::Esp, Some(if s.filesystem == Filesystem::Btrfs { ESP_BTRFS } else { ESP })));
-    } else if s.passphrase.is_some() || s.filesystem != Filesystem::Ext4 {
+        out.push((Role::Esp, Some(if s.kind() == Filesystem::Btrfs { ESP_BTRFS } else { ESP })));
+    } else if s.passphrase.is_some() || s.kind() != Filesystem::Ext4 {
         out.push((Role::Boot, Some(1024)));
     }
     if s.passphrase.is_some() {
@@ -302,7 +316,7 @@ pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: 
             Role::Esp => ctx.sudo("mkfs.fat", &["-F32", dev])?,
             Role::Boot => ctx.sudo("mkfs.ext4", &["-F", dev])?,
             Role::Swap => ctx.sudo("mkswap", &[dev])?,
-            Role::Root | Role::Home => match storage.filesystem {
+            Role::Root | Role::Home => match storage.kind() {
                 Filesystem::Ext4 => ctx.sudo("mkfs.ext4", &["-F", dev])?,
                 Filesystem::Btrfs => ctx.sudo("mkfs.btrfs", &["-f", dev])?,
                 Filesystem::Xfs => ctx.sudo("mkfs.xfs", &["-f", dev])?,
@@ -316,8 +330,8 @@ pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: 
     // swap in use) back, so what's mounted here is what the system mounts.
     // The type is given: `mount` guesses by reading the start of the partition,
     // which just after formatting can still show what was there before.
-    let fstype = storage.filesystem.fstype();
-    let btrfs = storage.filesystem == Filesystem::Btrfs;
+    let fstype = storage.kind().fstype();
+    let btrfs = storage.kind() == Filesystem::Btrfs;
     let options = if btrfs { "compress=zstd:1" } else { "defaults" };
     // `/home` is a subvolume too, unless it has a partition.
     let home_inside = btrfs && storage.root_gb.is_none();
@@ -358,7 +372,7 @@ pub fn packages(storage: &Storage) -> Vec<&'static str> {
     if storage.passphrase.is_some() {
         out.push("lvm2");
     }
-    match storage.filesystem {
+    match storage.kind() {
         Filesystem::Ext4 => {}
         Filesystem::Btrfs => out.push("btrfs-progs"),
         Filesystem::Xfs => out.push("xfsprogs"),

@@ -35,7 +35,8 @@ pub struct InstallPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alongside: Option<Alongside>,
     /// How the disk is laid out: filesystem, encryption, a separate `/home`,
-    /// a swap partition. Left out, it's one ext4 root filling the disk.
+    /// a swap partition. Left out, it's one filesystem filling the disk: btrfs
+    /// where that can start, else ext4.
     #[serde(default, skip_serializing_if = "is_default")]
     pub storage: Storage,
     /// The manifest to apply: a local path, an http(s) URL, or the name of one
@@ -68,13 +69,22 @@ fn is_default(storage: &Storage) -> bool {
 }
 
 impl InstallPlan {
+    /// The plan with what nobody chose about the disk filled in, for a computer
+    /// that goes on having the systems `kept`.
+    pub fn settled(&self, uefi: bool, kept: &[String]) -> InstallPlan {
+        let mut plan = self.clone();
+        let stays = self.alongside.is_some() || !kept.is_empty();
+        plan.storage.filesystem.get_or_insert_with(|| Storage::suggested_filesystem(uefi, stays));
+        plan
+    }
+
     /// What's wrong with the disk choices, if anything, as a person would read
     /// it. `disk` is `None` only in a dry run that names one that isn't here.
     pub fn layout_problem(&self, disk: Option<&crate::live::Disk>, uefi: bool) -> Option<String> {
         let Some(beside) = &self.alongside else {
             return self.storage.problem(disk.map_or(u64::MAX, |d| d.size_bytes), uefi);
         };
-        if self.storage.filesystem == Filesystem::Btrfs {
+        if self.storage.kind() == Filesystem::Btrfs {
             // It starts with systemd-boot, which can't start what's on another
             // EFI partition.
             return Some("With btrfs, the boot menu can't list the other system. Choose ext4 or XFS.".into());
@@ -109,7 +119,8 @@ impl InstallPlan {
             obj.insert("boot".into(), serde_json::json!({ "loader": "grub" }));
             notes.push("no bootloader declared: added GRUB".to_string());
         }
-        if self.storage.filesystem == Filesystem::Btrfs {
+        let btrfs = self.storage.kind() == Filesystem::Btrfs;
+        if btrfs {
             if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
                 if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
                     notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
@@ -138,7 +149,11 @@ impl InstallPlan {
         if !kept.is_empty() {
             if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
                 boot.entry("other_systems").or_insert(true.into());
-                notes.push(format!("the boot menu lists {} too", kept.join(" and ")));
+                notes.push(if btrfs {
+                    format!("the boot menu can't list {}: start it from the computer's own boot menu", kept.join(" and "))
+                } else {
+                    format!("the boot menu lists {} too", kept.join(" and "))
+                });
             }
             if kept.iter().any(|s| s == "Windows") {
                 let system = obj.entry("system").or_insert_with(|| serde_json::json!({}));
@@ -353,6 +368,23 @@ mod tests {
         assert_eq!(m.branding.unwrap().id(), "manifestos");
         assert_eq!(m.bedrock["init"]["timeout"], 0);
         assert_eq!(m.system.zram, Some(true));
+    }
+
+    #[test]
+    fn the_filesystem_nobody_chose_suits_the_computer() {
+        let kind = |json: &str, uefi: bool, kept: &[String]| {
+            serde_json::from_str::<InstallPlan>(json).unwrap().settled(uefi, kept).storage.filesystem.unwrap()
+        };
+        let plain = r#"{"disk":"/dev/vda","manifest":"x","storage":{"swap_gb":8}}"#;
+        let windows = ["Windows".to_string()];
+        assert_eq!(kind(plain, true, &[]), Filesystem::Btrfs);
+        assert_eq!(kind(plain, false, &[]), Filesystem::Ext4);
+        // On another disk, too: only GRUB can list it.
+        assert_eq!(kind(plain, true, &windows), Filesystem::Ext4);
+        assert_eq!(kind(r#"{"disk":"/dev/vda","manifest":"x","alongside":{}}"#, true, &[]), Filesystem::Ext4);
+        // What someone chose stays.
+        assert_eq!(kind(r#"{"disk":"/dev/vda","manifest":"x","storage":{"filesystem":"xfs"}}"#, true, &[]), Filesystem::Xfs);
+        assert_eq!(kind(r#"{"disk":"/dev/vda","manifest":"x","storage":{"filesystem":"btrfs"}}"#, true, &windows), Filesystem::Btrfs);
     }
 
     #[test]

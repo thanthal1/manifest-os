@@ -158,6 +158,7 @@ the installer only writing the field into the staged manifest:
 | `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
 | `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
 | `execute`, when an install fails with Secure Boot on: `mokutil --revoke-import` | an engine command that forgets the key it queued. The engine queued it, so it should take it back. |
+| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | the other way round: the base manifest asks for restore points, and the filesystem follows. [docs/disk-in-the-manifest.md](docs/disk-in-the-manifest.md) has the choices, and none is picked yet. |
 | `choose_mirrors`, whose list pacstrap copies to the installed system, a plan's own `mirror` included | a mirrors field, which the engine doesn't have yet. The live system's list is the installer's; the installed one's is the manifest's. |
 
 When you touch one of these, move it into the engine instead of extending it here.
@@ -206,12 +207,14 @@ computer has tried it yet**, nor an NVIDIA card with it on.
 
 ### Restore points
 
-With btrfs the boot menu lists the system as it was before each of the last five
-updates. The engine does it (`system.restore_points`; `restore.rs` there has the
-design, its README what a person sees). Ours is the disk: `src/storage.rs` puts
-the system in the subvolume `@` with `/home` in `@home`, leaves `/`'s subvolume
-out of `fstab`, since the boot entry says which one it is, and makes the EFI
-partition 2 GB for the kernels. `src/plan.rs` writes the field.
+With btrfs, the default on UEFI unless the computer keeps another system (on any
+disk: only GRUB can list one), the boot menu lists the system as it was before
+each of the last five updates. The engine does it (`system.restore_points`;
+`restore.rs` there has the design, its README what a person sees). Ours is the
+disk: `src/storage.rs` puts the system in the subvolume `@` with `/home` in
+`@home`, leaves `/`'s subvolume out of `fstab`, since the boot entry says which
+one it is, and makes the EFI partition 2 GB for the kernels. `src/plan.rs` writes
+the field.
 
 - Bedrock doesn't mind: its strata are inside the subvolume and go back too.
 - A system installed on btrfs before this isn't in a subvolume. The engine says

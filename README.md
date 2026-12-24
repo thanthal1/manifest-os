@@ -65,7 +65,8 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
   it names is looked up
 - erase-disk installs on UEFI and BIOS: ext4, btrfs or XFS, with encryption, a
   separate `/home` and a swap partition if wanted
-- with btrfs, the boot menu lists the system as it was before each of the last
+- with btrfs, the default when Manifest OS is alone on a computer with UEFI, the
+  boot menu lists the system as it was before each of the last
   five updates: the way back from one that doesn't start. The installer lays out
   the disk for it and writes `system.restore_points` into the manifest; the
   engine does the rest

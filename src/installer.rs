@@ -50,10 +50,12 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         Err(_) if ctx.dry_run => None,
         Err(e) => return Err(e),
     };
-    if let Some(problem) = plan.layout_problem(disk.as_ref(), is_uefi()) {
+    let uefi = is_uefi();
+    let kept = crate::live::systems_kept(&crate::live::disks().unwrap_or_default(), &plan.disk, plan.alongside.is_some());
+    let plan = &plan.settled(uefi, &kept);
+    if let Some(problem) = plan.layout_problem(disk.as_ref(), uefi) {
         bail!("the disk can't be laid out like that: {problem}");
     }
-    let uefi = is_uefi();
     events::emit(&events::Event::Started {
         disk: &plan.disk,
         manifest: &plan.manifest,
