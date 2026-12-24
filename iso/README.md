@@ -52,15 +52,17 @@ Bedrock's GitHub releases into `iso/cache/`, and checks it against
 the checksum (trust on first use). Review it and commit it.
 
 Fixes that Bedrock hasn't released yet are patches in [`bedrock/`](bedrock), and
-each says what it waits for upstream. `bedrock/build.sh` rebuilds the one program
-they change, `etcfs`, from the commit the release was made from, and puts it in
-that installer. Everything else in there stays as Bedrock released it. This needs
+each says what it waits for upstream. `bedrock/build.sh` patches the installer's
+script, rebuilds the one program they change, `etcfs`, from the commit the
+release was made from, and puts it in that installer. Everything else in there stays as Bedrock released it. This needs
 `meson` and `ninja`, and takes about a minute the first time. The patches are
 GPL-2.0, like Bedrock.
 
 `sudo bedrock/test.sh INSTALLER.sh` checks an installer's `etcfs` in 20 seconds.
 To move to a new Bedrock release, bump `VERSION`, delete `bedrock.sha256`, and run
 that on the new release. If it passes, delete `etcfs-double-close.patch`.
+`shim-is-not-grub.patch` can go when `scripts/vm-test.sh --secure-boot --storage
+'{"filesystem":"btrfs"}'` passes without it.
 Otherwise update the commit in `bedrock/build.sh`.
 
 ## The install flow

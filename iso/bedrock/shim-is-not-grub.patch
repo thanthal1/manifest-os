@@ -1,0 +1,23 @@
+installer: allow systemd-boot started by shim on btrfs
+
+The hijack refuses btrfs if anything in /boot has "grub" in its name. With
+Secure Boot, shim starts the file called grubx64.efi next to it, whatever that
+is, so a system without GRUB has one too: systemd-boot under that name. It says
+what it is inside, so look there.
+
+Not sent to Bedrock yet.
+
+diff --git a/src/installer/installer.sh b/src/installer/installer.sh
+--- a/src/installer/installer.sh
++++ b/src/installer/installer.sh
+@@ -119,8 +119,9 @@
+ 		abort "grub-mkrelpath/grub2-mkrelpath --relative does not support bind-mounts on /boot.  Continuing may break the bootloader on a kernel update.  This is a known Bedrock issue with OpenSUSE+btrfs/GRUB."
+ 	elif [ -r /boot/grub/grub.cfg ] && { grep -q 'subvol=' /boot/grub/grub.cfg || grep -q 'ZFS=' /boot/grub/grub.cfg; }; then
+ 		abort '`subvol=` or `ZFS=` detected in `/boot/grub/grub.cfg` indicating GRUB usage on either BTRFS or ZFS.  GRUB can get confused when updating this content on Bedrock which results in a non-booting system.  Either use another filesystem or another bootloader.'
+-	elif grep -qi 'btrfs' '/proc/mounts' && find /boot -iname "*grub*" 2>/dev/null | grep -q '.'; then
++	elif grep -qi 'btrfs' '/proc/mounts' && find /boot -iname "*grub*" ! -exec grep -q 'LoaderInfo: systemd-boot' {} \; -print 2>/dev/null | grep -q '.'; then
+ 		# Some users have reported getting past above two checks.  This additional check is prone to false-positive, but it's better to be conservative here.
++		# With Secure Boot, shim only starts a file called grubx64.efi, so systemd-boot goes by that name.
+ 		abort 'Detected BTRFS mount and GRUB reference in /boot.  GRUB can get confused when updating its configuration in this scenario.  Either use another filesystem or another bootloader.'
+ 	elif [ -e /bedrock/ ]; then
+ 		# Prefer this check at end of sanity check list so other sanity

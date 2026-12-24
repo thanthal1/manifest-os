@@ -4,16 +4,17 @@
 #   iso/bedrock/build.sh OFFICIAL.sh OUTPUT.sh
 #
 # The patches are fixes that Bedrock doesn't have in a release yet; each says
-# what it waits for upstream. They all touch one program, etcfs, which serves
-# /etc. So this builds that one, from the commit the release was made from and
-# with Bedrock's own makefile, and puts it in the official installer. Everything
-# else in there stays what Bedrock released. Its signature no longer fits, so
+# what it waits for upstream. They touch the installer's own script, which is
+# patched as it is, or one program, etcfs, which serves /etc. So this builds that
+# one, from the commit the release was made from and with Bedrock's own makefile,
+# and puts it in the official installer. Everything else in there stays what
+# Bedrock released. Its signature no longer fits, so
 # it is left out; the hijack doesn't look at it.
 #
 # When a Bedrock release has the fixes: bump VERSION in src/bedrock.rs, and
 # delete the patches. With none left, iso/build.sh takes the release as it is.
 #
-# Needs git, gcc, make, meson, ninja, python and linux-api-headers. Sources are
+# Needs git, patch, gcc, make, meson, ninja, python and linux-api-headers. Sources are
 # kept in iso/cache/bedrock-src.
 set -euo pipefail
 
@@ -28,7 +29,7 @@ bedrock_commit=e08b28710a20eb1aa0cab47469f762624d99c459
 libfuse_commit=2a6da8cb338b1718e899240d1d43d52e311e504a # 3.18.1
 musl_commit=0784374d561435f7c787a555aeab8ede699ed298    # 1.2.5
 
-for tool in git gcc make meson ninja python; do
+for tool in git patch gcc make meson ninja python; do
     command -v "$tool" >/dev/null || { echo "building Bedrock's etcfs needs $tool" >&2; exit 1; }
 done
 
@@ -54,9 +55,9 @@ touch "$work"/bedrock/vendor/{libfuse,musl}/.success_fetching_source
 cd "$work/bedrock"
 for patch in "$here"/*.patch; do
     [[ -e $patch ]] || continue
-    outside="$(git apply --numstat "$patch" | cut -f3 | grep -v '^src/etcfs/' || true)"
+    outside="$(git apply --numstat "$patch" | cut -f3 | grep -Ev '^src/(etcfs/|installer/installer\.sh$)' || true)"
     if [[ -n $outside ]]; then
-        echo "$(basename "$patch") changes $outside, and this only rebuilds etcfs" >&2
+        echo "$(basename "$patch") changes $outside, and this only rebuilds etcfs and patches installer.sh" >&2
         exit 1
     fi
     git apply "$patch"
@@ -74,10 +75,18 @@ touch "build/$arch/completed/linux_headers"
 MAKEFLAGS="-j$(nproc)" build etcfs
 strip "build/$arch/bedrock/libexec/etcfs"
 
-python - "$official" "build/$arch/bedrock/libexec/etcfs" "$work/installer.sh" <<'PY'
+# The release's script has Bedrock's shared functions in front, so the same lines
+# are further down in it.
+sed '/^-----BEGIN TARBALL-----$/,$d' "$official" >"$work/script.sh"
+for patch in "$here"/*.patch; do
+    [[ $(git apply --numstat "$patch" | cut -f3) == src/installer/installer.sh ]] || continue
+    patch --quiet --fuzz=0 --no-backup-if-mismatch "$work/script.sh" "$patch"
+done
+
+python - "$official" "$work/script.sh" "build/$arch/bedrock/libexec/etcfs" "$work/installer.sh" <<'PY'
 import gzip, hashlib, io, re, sys, tarfile
 
-official, etcfs, output = sys.argv[1:]
+official, patched, etcfs, output = sys.argv[1:]
 begin, end = b"\n-----BEGIN TARBALL-----\n", b"\n-----END TARBALL-----\n"
 script, rest = open(official, "rb").read().split(begin, 1)
 packed = rest.rsplit(end, 1)[0]
@@ -91,6 +100,8 @@ def set_sum(script, data):
     return script
 
 assert set_sum(script, old) == script, "the official installer's files don't match its checksum"
+
+script = open(patched, "rb").read().removesuffix(b"\n")
 
 new, swapped = io.BytesIO(), 0
 with tarfile.open(fileobj=io.BytesIO(old)) as a, tarfile.open(fileobj=new, mode="w", format=tarfile.GNU_FORMAT) as b:
