@@ -132,6 +132,24 @@ These `installer.rs` steps run after `manifest install` and set up the installed
 system themselves. Each one should become something the manifest declares, with
 the installer only writing the field into the staged manifest:
 
+| Step | Should become |
+|---|---|
+| `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
+| `install_nvidia_driver` | Done on `bedrock`: the engine's `system.nvidia`. The base manifest says `"auto"`, so a setup with a desktop gets the driver its card takes. See [NVIDIA](#nvidia). |
+| `install_printing` | Done on `bedrock`: the engine's `system.printing`. The base manifest says `"auto"`, so a setup with a desktop can print. |
+| `configure_autologin` | a `login` field |
+| `run_post_install_script` | `post_install` |
+| `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
+| `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
+| `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
+| `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
+| `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
+| `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
+| `execute`, when an install fails with Secure Boot on: `mokutil --revoke-import` | an engine command that forgets the key it queued. The engine queued it, so it should take it back. |
+| `choose_mirrors`, whose list pacstrap copies to the installed system, a plan's own `mirror` included | a mirrors field, which the engine doesn't have yet. The live system's list is the installer's; the installed one's is the manifest's. |
+
+When you touch one of these, move it into the engine instead of extending it here.
+
 ### Secure Boot
 
 The engine's `boot.secure_boot` (`src/secureboot.rs` there explains it): Debian's
@@ -173,22 +191,6 @@ it's done.
 Test: `scripts/vm-test.sh --secure-boot [--beside windows]`, on firmware with
 Microsoft's certificates. It types the code on the real blue screen. **No real
 computer has tried it yet**, nor an NVIDIA card with it on.
-
-| Step | Should become |
-|---|---|
-| `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
-| `install_nvidia_driver` | Done on `bedrock`: the engine's `system.nvidia`. The base manifest says `"auto"`, so a setup with a desktop gets the driver its card takes. See [NVIDIA](#nvidia). |
-| `install_printing` | Done on `bedrock`: the engine's `system.printing`. The base manifest says `"auto"`, so a setup with a desktop can print. |
-| `configure_autologin` | a `login` field |
-| `run_post_install_script` | `post_install` |
-| `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
-| `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
-| `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
-| `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
-| `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
-| `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
-
-When you touch one of these, move it into the engine instead of extending it here.
 
 ### Beside another system
 
