@@ -1572,6 +1572,7 @@ impl Choices {
             account: self.account.clone(),
             hostname: self.hostname.clone(),
             answers: self.answers.clone(),
+            mirror: None,
         }
     }
 }

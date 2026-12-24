@@ -87,7 +87,7 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &C
     // The clock first: a manifest from a URL needs working HTTPS.
     fix_clock(ctx);
     let (manifest, loaded) = prepare_manifest(plan)?;
-    choose_mirrors(ctx);
+    choose_mirrors(plan.mirror.as_deref(), ctx);
     ensure_keyring(ctx)?;
     step("Looking up the setup's packages");
     manifest::lookup::check(&loaded, ctx).context("the setup's packages can't all be installed")?;
@@ -180,33 +180,43 @@ fn fix_clock(ctx: &Ctx) {
 /// after five tries pacman moves on to the next mirror. Without the stall
 /// limit one dead connection hung an install for over an hour.
 ///
-/// The rest are ordered by the score Arch's mirror status gives them (up to
-/// date, quick to answer, seldom down), not by timing them from here: that
-/// downloads a database from each, never finished within its 45 seconds, and
-/// so left no backups at all. One 404 then ended an install.
+/// The rest are picked by the score Arch's mirror status gives them (up to
+/// date, quick to answer, seldom down). Then the first ten are timed from here,
+/// three seconds each at most, and the quickest goes first: the same connection
+/// has seen 12 kB/s from one and 210 from another. (reflector can time them
+/// itself, but downloads a whole database from each, which never finished.)
+/// `first`, the plan's own mirror, goes before them all, untimed.
 ///
 /// The downloader is the live system's alone: pacstrap doesn't copy
 /// pacman.conf. It does copy the mirror list, which a new system needs one of.
 /// Best-effort.
-fn choose_mirrors(ctx: &Ctx) {
+fn choose_mirrors(first: Option<&str>, ctx: &Ctx) {
     if ctx.dry_run {
         return;
     }
     step("Choosing package mirrors");
+    let _ = ctx.shell(&mirror_script(first, "/etc/pacman.d/mirrorlist", "/etc/pacman.conf"), true);
+}
+
+fn mirror_script(first: Option<&str>, list: &str, conf: &str) -> String {
     let xfer = "XferCommand = /usr/bin/curl -fL -C - --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 --speed-limit 1 --speed-time 60 -o %o %u";
-    let _ = ctx.shell(
-        &format!(
-            "printf 'Server = https://%s.mirror.pkgbuild.com/$repo/os/$arch\\n' geo fastly > /etc/pacman.d/mirrorlist; \
-             if command -v reflector >/dev/null 2>&1; then \
-               timeout 45 reflector --protocol https --completion-percent 100 --score 8 --sort score \
-                 2>/dev/null | grep '^Server' | grep -v 'mirror\\.pkgbuild\\.com' >> /etc/pacman.d/mirrorlist || true; \
-             fi; \
-             sed -i '/^[[:space:]]*XferCommand/d' /etc/pacman.conf; \
-             sed -i '/^\\[options\\]/a {xfer}' /etc/pacman.conf; \
-             echo \"  · $(grep -c '^Server' /etc/pacman.d/mirrorlist) mirrors to try in turn; resilient curl downloader\""
-        ),
-        true,
-    );
+    let first = first.map_or(String::new(), |m| format!("printf 'Server = %s\\n' '{}'; ", m.replace('\'', "'\\''")));
+    format!(
+        "all=$(printf 'Server = https://%s.mirror.pkgbuild.com/$repo/os/$arch\\n' geo fastly; \
+           if command -v reflector >/dev/null 2>&1; then \
+             timeout 45 reflector --protocol https --completion-percent 100 --score 8 --sort score \
+               2>/dev/null | grep '^Server' | grep -v 'mirror\\.pkgbuild\\.com'; \
+           fi); \
+         timed=$(printf '%s\\n' \"$all\" | head -n 10 | while IFS= read -r line; do \
+           url=$(printf '%s' \"${{line#Server = }}\" | sed 's|[$]repo|extra|; s|[$]arch|x86_64|'); \
+           speed=$(curl -sfL --connect-timeout 2 --max-time 3 -o /dev/null -w '%{{speed_download}}' \"$url/extra.db\" 2>/dev/null); \
+           printf '%s %s\\n' \"${{speed:-0}}\" \"$line\"; \
+         done | sort -s -k1,1nr); \
+         {{ {first}printf '%s\\n' \"$timed\" | cut -d' ' -f2-; printf '%s\\n' \"$all\" | tail -n +11; }} > {list}; \
+         sed -i '/^[[:space:]]*XferCommand/d' {conf}; \
+         sed -i '/^\\[options\\]/a {xfer}' {conf}; \
+         echo \"  · $(grep -c '^Server' {list}) mirrors to try in turn, the quickest first: $(grep -m1 '^Server' {list} | cut -d/ -f3)\""
+    )
 }
 
 /// An empty live keyring makes pacstrap fail signature checks. Idempotent.
@@ -481,16 +491,20 @@ fn finalize_boot(uefi: bool, ctx: &Ctx) {
         return;
     }
     step("Setting UEFI boot priority");
-    let _ = ctx.shell(
-        "command -v efibootmgr >/dev/null 2>&1 || exit 0\n\
-         n=$(efibootmgr | sed -n 's/^Boot\\([0-9A-Fa-f]\\{4\\}\\)\\* \\(ManifestOS\\|GRUB\\|Linux Boot Manager\\)$/\\1/p' | head -n1)\n\
-         [ -z \"$n\" ] && exit 0\n\
+    let _ = ctx.shell(BOOT_FIRST, true);
+}
+
+/// By the disk's EFI partition, not by name alone: another Linux beside this
+/// one can have a "GRUB" or "Linux Boot Manager" too. efibootmgr prints the
+/// name, a tab, and the partition's ID with the file's path.
+const BOOT_FIRST: &str = "command -v efibootmgr >/dev/null 2>&1 || exit 0\n\
+         esp=$(findmnt -nro PARTUUID /mnt/boot)\n\
+         [ -n \"$esp\" ] || exit 0\n\
+         n=$(efibootmgr -v | grep -i \"$esp\" | sed -n 's/^Boot\\([0-9A-Fa-f]\\{4\\}\\)[* ] *\\(ManifestOS\\|Linux Boot Manager\\)[[:space:]].*/\\1/p' | head -n1)\n\
+         if [ -z \"$n\" ]; then echo '  · this computer kept no boot entry for Manifest OS: it starts from the disk itself'; exit 0; fi\n\
          rest=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\\n' | grep -vix \"$n\" | paste -sd, -)\n\
          if [ -n \"$rest\" ]; then efibootmgr -o \"$n,$rest\" >/dev/null; else efibootmgr -o \"$n\" >/dev/null; fi\n\
-         echo \"  · made boot entry $n the UEFI default\"",
-        true,
-    );
-}
+         echo \"  · made boot entry $n the UEFI default\"";
 
 /// Copy the install log onto the installed system, if it got that far, and
 /// onto every writable USB stick (docs/installer-plan.md, D10). Best-effort.
@@ -541,6 +555,69 @@ mod tests {
         assert_eq!(manifest_source("/nonexistent.json"), "/nonexistent.json");
         assert_eq!(manifest_source("my-setup.json"), "my-setup.json");
         assert_eq!(manifest_source("sway-pro"), "/usr/share/manifest-os/examples/sway-pro.json");
+    }
+
+    /// With an `efibootmgr` that prints what version 18 does.
+    #[test]
+    fn the_boot_entry_on_our_own_partition_goes_first() {
+        let dir = std::env::temp_dir().join(format!("manifest-os-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = |n: &str, name: &str, id: &str| format!("Boot{n}* {name}\tHD(1,GPT,{id},0x800,0x113000)/\\EFI\\x.efi");
+        let listed = [
+            "BootCurrent: 0003".to_string(),
+            "BootOrder: 0003,0001,0002,000A".into(),
+            entry("0001", "Linux Boot Manager", "aaaa-1"),
+            entry("0002", "ManifestOS", "aaaa-1"),
+            "Boot0003* UEFI USB Stick\tPciRoot(0x0)".into(),
+            entry("000A", "ManifestOS", "BBBB-2"),
+        ];
+        std::fs::write(dir.join("listed"), listed.join("\n") + "\n").unwrap();
+        let tool = |name: &str, text: String| {
+            std::fs::write(dir.join(name), text).unwrap();
+            assert!(std::process::Command::new("chmod").arg("+x").arg(dir.join(name)).status().unwrap().success());
+        };
+        let d = dir.display();
+        tool("efibootmgr", format!("#!/bin/sh\nif [ \"$1\" = -o ]; then echo \"$2\" > {d}/order; else cat {d}/listed; fi\n"));
+        let order = |ours: &str| {
+            tool("findmnt", format!("#!/bin/sh\necho {ours}\n"));
+            let _ = std::fs::remove_file(dir.join("order"));
+            let path = format!("{d}:{}", std::env::var("PATH").unwrap());
+            assert!(std::process::Command::new("sh").args(["-c", BOOT_FIRST]).env("PATH", path).status().unwrap().success());
+            std::fs::read_to_string(dir.join("order")).ok()
+        };
+        assert_eq!(order("bbbb-2").as_deref(), Some("000A,0003,0001,0002\n"));
+        assert_eq!(order("cccc-3"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Run for real, with a `curl` that knows how quick each mirror is.
+    #[test]
+    fn the_quickest_mirror_goes_first() {
+        let dir = std::env::temp_dir().join(format!("manifest-os-mirrors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let tool = |name: &str, text: &str| {
+            std::fs::write(at(name), text).unwrap();
+            assert!(std::process::Command::new("chmod").args(["+x", &at(name)]).status().unwrap().success());
+        };
+        tool("reflector", "#!/bin/sh\necho '# note'\nfor h in dead fast slow; do echo \"Server = https://$h.org/\\$repo/os/\\$arch\"; done\n");
+        tool("curl", "#!/bin/sh\ncase \"$*\" in *//fast.org/extra/os/x86_64/extra.db) printf 90000;; *dead*) printf 0; exit 7;; *) printf 100;; esac\n");
+        std::fs::write(at("conf"), "[options]\nXferCommand = old\n[core]\n").unwrap();
+        let run = |first| {
+            let script = mirror_script(first, &at("list"), &at("conf"));
+            let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+            assert!(std::process::Command::new("sh").args(["-c", &script]).env("PATH", path).status().unwrap().success());
+            let list = std::fs::read_to_string(at("list")).unwrap();
+            list.lines().map(|l| l.strip_prefix("Server = ").unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let server = |host: &str| format!("https://{host}/$repo/os/$arch");
+        let ranked = ["fast.org", "geo.mirror.pkgbuild.com", "fastly.mirror.pkgbuild.com", "slow.org", "dead.org"].map(server);
+        assert_eq!(run(None), ranked);
+        let own = "http://mirror.lan/$repo/os/$arch";
+        assert_eq!(run(Some(own))[..2], [own.to_string(), ranked[0].clone()]);
+        let conf = std::fs::read_to_string(at("conf")).unwrap();
+        assert!(conf.starts_with("[options]\nXferCommand = /usr/bin/curl -fL -C -") && conf.matches("XferCommand").count() == 1, "{conf}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -50,6 +50,10 @@ pub struct InstallPlan {
     /// for `boolean`, `number` and `multiselect` questions expect.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub answers: serde_json::Map<String, serde_json::Value>,
+    /// A package mirror to try before the others, as pacman writes one
+    /// (`http://mirror.lan/$repo/os/$arch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
 }
 
 fn is_default(storage: &Storage) -> bool {
@@ -293,6 +297,7 @@ mod tests {
             account: Some(Account { username: "ada".into(), password: "pw".into(), full_name: Some("Ada L".into()) }),
             hostname: Some("box".into()),
             answers: serde_json::json!({"editor": "helix", "system.timezone": "UTC"}).as_object().unwrap().clone(),
+            mirror: None,
         };
         let m = plan.installed_manifest(raw, &[]).unwrap();
         assert_eq!(m["users"][0]["name"], "ada");

@@ -653,9 +653,11 @@ fn systems_on(partitions: &[Partition]) -> Vec<String> {
             found.push(name.clone());
         }
     }
-    // Windows on one disk may start from another.
     if partitions.iter().any(|p| p.starts_windows) && !found.iter().any(|n| n == "Windows") {
-        found.push(WINDOWS_LOADER.to_string());
+        // Its drive can't be looked into when it's encrypted, which new
+        // computers' are. With none here at all, it's on another disk.
+        let encrypted = partitions.iter().any(|p| p.fstype == "BitLocker");
+        found.push(if encrypted { "Windows" } else { WINDOWS_LOADER }.to_string());
     }
     found
 }
@@ -667,13 +669,20 @@ const WINDOWS_LOADER: &str = "the files Windows starts from";
 /// if it isn't erased. External disks come and go, so they don't count.
 pub fn systems_kept(all: &[Disk], disk: &str, keeps_this_one: bool) -> Vec<String> {
     let real = std::fs::canonicalize(disk).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| disk.to_string());
+    let (kept, gone): (Vec<&Disk>, Vec<&Disk>) =
+        all.iter().filter(|d| d.path == real || (!d.removable && d.transport != "usb")).partition(|d| d.path != real || keeps_this_one);
+    let windows_goes = gone.iter().any(|d| d.systems.iter().any(|s| s == "Windows"));
     let mut out: Vec<String> = Vec::new();
-    for d in all {
-        let kept = if d.path == real { keeps_this_one } else { !d.removable && d.transport != "usb" };
-        for system in d.systems.iter().filter(|s| kept && *s != WINDOWS_LOADER) {
-            if !out.contains(system) {
-                out.push(system.clone());
-            }
+    for system in kept.iter().flat_map(|d| &d.systems) {
+        // Where it starts from is all there is to see of a Windows on an
+        // encrypted disk of its own.
+        let system = match system.as_str() {
+            WINDOWS_LOADER if windows_goes => continue,
+            WINDOWS_LOADER => "Windows",
+            name => name,
+        };
+        if !out.iter().any(|s| s == system) {
+            out.push(system.to_string());
         }
     }
     out
@@ -836,6 +845,41 @@ mod tests {
                     "Device": o("/net/connman/iwd/0/3")}
             }
         })
+    }
+
+    #[test]
+    fn an_encrypted_windows_still_counts_as_one() {
+        let part = |fstype: &str, starts_windows: bool| Partition {
+            path: "/dev/sda1".into(),
+            size_bytes: 1,
+            fstype: fstype.into(),
+            label: String::new(),
+            system: None,
+            used_bytes: None,
+            hibernated: false,
+            starts_windows,
+            mountpoint: None,
+        };
+        assert_eq!(systems_on(&[part("vfat", true), part("BitLocker", false)]), ["Windows"]);
+        assert_eq!(systems_on(&[part("vfat", true)]), [WINDOWS_LOADER]);
+        assert!(systems_on(&[part("vfat", false), part("BitLocker", false)]).is_empty(), "an encrypted data disk");
+
+        let disk = |path: &str, system: &str| Disk {
+            path: path.into(),
+            model: String::new(),
+            size_bytes: 1,
+            transport: "sata".into(),
+            removable: false,
+            partitions: vec![],
+            systems: vec![system.into()],
+            problem: None,
+            room: vec![],
+            no_room: None,
+        };
+        let apart = [disk("/dev/x", WINDOWS_LOADER), disk("/dev/y", "Windows")];
+        assert_eq!(systems_kept(&apart, "/dev/z", false), ["Windows"]);
+        assert!(systems_kept(&apart, "/dev/y", false).is_empty(), "nothing is left for it to start");
+        assert_eq!(systems_kept(&apart[..1], "/dev/x", true), ["Windows"]);
     }
 
     #[test]

@@ -92,6 +92,7 @@ error, so a typo fails loudly instead of being ignored.
 | Field | Meaning |
 |---|---|
 | `disk` | The whole disk to install to. It's **erased**, unless `alongside` is there. |
+| `mirror` | A package mirror to try before the others, as pacman writes one: `http://mirror.lan/$repo/os/$arch`. |
 | `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
 | `storage` | How it's laid out. Left out, or `{}`, it's one ext4 filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |

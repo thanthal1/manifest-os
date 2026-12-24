@@ -29,7 +29,8 @@
 #                   test an engine change before pushing it
 #   --fresh         download every package. Otherwise they come from
 #                   audit-results/pkg-cache, which keeps those of earlier runs
-#                   and which scripts/cache-packages.py fills ahead of time
+#                   and which scripts/cache-packages.py fills ahead of time. Its
+#                   package lists are used too, unless they're over 3 days old
 #   --keep          keep the VM disk image afterwards; open it with scripts/vm-open.sh
 #
 # Results, serial logs and (with --keep) the disk go to
@@ -58,7 +59,7 @@ while (($#)); do
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -143,6 +144,18 @@ qemu=(qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none
 if [[ -n $cache ]]; then
     mkdir -p "$cache"
     share=(-virtfs "local,path=$cache,mount_tag=pkgcache,security_model=none")
+fi
+
+# The package lists that scripts/cache-packages.py fetched, as a mirror the
+# install tries first: with the packages it fetched for them, nothing has to be
+# downloaded. Older ones name versions that mirrors no longer have.
+if [[ -n $cache ]]; then
+    for name in core extra multilib; do
+        list="$(find "$repo/audit-results/pkg-cache-state" -name "$name.db" -mtime -3 -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
+        [[ -n $list ]] || continue
+        mkdir -p "$out/http/mirror/$name/os/x86_64"
+        cp "$list" "$out/http/mirror/$name/os/x86_64/$name.db"
+    done
 fi
 
 # The serial console: everything it prints goes to LOG, and SOCK types into it.

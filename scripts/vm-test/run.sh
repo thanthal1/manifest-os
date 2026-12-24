@@ -59,6 +59,11 @@ if beside="$(curl -fsS "$base/beside" 2>/dev/null)" && [[ -b $disk ]]; then
     bash /tmp/neighbour.sh make "$beside" "$disk"
     alongside="\"alongside\": {\"shrink\": \"$disk$(cat /run/neighbour/big)\", \"gb\": 26},"
 fi
+# The package lists that go with the kept packages, served by vm-test.sh.
+mirror=
+if curl -fsSI "$base/mirror/core/os/x86_64/core.db" >/dev/null 2>&1; then
+    mirror="\"mirror\": \"$base/mirror/\$repo/os/\$arch\","
+fi
 rc=1
 if [[ ! -b $disk ]]; then
     echo "couldn't find the target disk (serial manifest-target)"
@@ -69,7 +74,7 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
     # progress events out. vm-test.sh checks the events it reads back here.
     install -m600 /dev/null /root/plan.json
     cat > /root/plan.json <<EOF
-{"disk": "$disk", $alongside "storage": $storage, "manifest": "/root/vm-test.json",
+{"disk": "$disk", $alongside $mirror "storage": $storage, "manifest": "/root/vm-test.json",
  "account": {"username": "tester", "password": "test1234", "full_name": "Test User"}, "hostname": "vmtest",
  "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF
@@ -77,7 +82,7 @@ EOF
     # untouched: one that isn't there, one that's only wrong once the answers
     # are filled in, and one that names a package that doesn't exist.
     for bad in missing.json refused.json typo.json; do
-        printf '{"disk": "%s", "manifest": "%s", "answers": {"wm": "swya"}}' "$disk" "$base/$bad" > /root/bad.json
+        printf '{"disk": "%s", "manifest": "%s", %s "answers": {"wm": "swya"}}' "$disk" "$base/$bad" "$mirror" > /root/bad.json
         said="$(manifest-os provision --plan /root/bad.json --no-reboot 2>&1)" && refused=no || refused=yes
         if [[ -n $alongside ]]; then
             bash /tmp/neighbour.sh check "$disk" 2>&1 | grep -q 'unharmed=yes' && blank=yes || blank=no
