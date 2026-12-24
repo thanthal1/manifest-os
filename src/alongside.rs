@@ -14,6 +14,9 @@
 //! * **The partition table is read back after each change.** Every partition
 //!   that was there must still be, unchanged. The table as it was is in the
 //!   install log, in the form `sfdisk` takes to put it back.
+//! * **An install that fails takes its own partitions away again** ([`undo`]).
+//!   The room it made stays, as free space for the next try, which would
+//!   otherwise make the other system smaller a second time.
 //!
 //! It needs UEFI and a GPT disk, which every computer sold with Windows 8 or
 //! later has. A BIOS computer's MBR disks hold four partitions, and Windows
@@ -344,6 +347,43 @@ pub fn make_partitions(disk: &str, beside: &Alongside, wanted: &[Wanted], ctx: &
     Ok(new.into_iter().map(|p| p.node.clone()).collect())
 }
 
+/// Take away the partitions a failed install made: those `before` doesn't have.
+/// Nothing is mounted or in use by now ([`crate::storage::release`]).
+pub fn undo(disk: &str, before: &Table, ctx: &Ctx) -> Result<()> {
+    let now = Table::read(disk)?;
+    let made = made_since(before, &now);
+    if made.is_empty() {
+        return Ok(());
+    }
+    step("Taking the unfinished install off the disk");
+    let numbers = made.iter().map(|p| number_of(&p.node).map(|n| n.to_string())).collect::<Result<Vec<_>>>()?;
+    // The firmware may have an entry for the new system by now, which would
+    // point at nothing.
+    let ids: Vec<&str> = made.iter().map(|p| p.identity[2].as_str()).filter(|id| !id.is_empty()).collect();
+    ctx.shell(
+        &format!(
+            "set -e\n\
+             sfdisk --delete {disk} {}\n\
+             udevadm settle >/dev/null 2>&1 || true\n\
+             for id in {}; do\n\
+                efibootmgr -v 2>/dev/null | grep -i \"$id\" | sed -n 's/^Boot\\([0-9A-Fa-f]\\{{4\\}}\\).*/\\1/p' |\n\
+                    while read -r n; do efibootmgr -q -b \"$n\" -B || true; done\n\
+             done",
+            numbers.join(" "),
+            ids.join(" ")
+        ),
+        true,
+    )?;
+    let kept = Table { parts: now.parts.iter().filter(|p| !made.contains(p)).cloned().collect(), ..now.clone() };
+    unchanged(&kept, &Table::read(disk)?, None)
+}
+
+/// The partitions in `now` that aren't in `before`, whatever size those have
+/// become.
+fn made_since<'a>(before: &Table, now: &'a Table) -> Vec<&'a Entry> {
+    now.parts.iter().filter(|p| !before.parts.iter().any(|o| o.start == p.start || o.identity[2] == p.identity[2])).collect()
+}
+
 /// sfdisk's lines for the wanted partitions, one after another from `start`.
 fn append_script(start: u64, sectors: u64, sector: u64, wanted: &[Wanted]) -> Result<String> {
     let (mut at, end) = (start, start + sectors);
@@ -470,6 +510,18 @@ mod tests {
         let (rooms, why) = rooms(&d, Some(&t), true);
         assert_eq!(why, None);
         assert_eq!(rooms, [Room { shrink: Some("/dev/nvme0n1p3".into()), holds: "Windows".into(), most_bytes: 185 * GB }]);
+    }
+
+    #[test]
+    fn only_what_a_failed_install_made_is_taken_away() {
+        let before = windows();
+        let mut now = windows();
+        now.parts[2].size -= 100 * GB / 512;
+        let start = now.parts[2].start + now.parts[2].size;
+        assert!(made_since(&before, &now).is_empty(), "a smaller Windows is still Windows");
+        let new = Entry { node: "/dev/nvme0n1p5".into(), start, size: 2048, identity: ["U", "", "E", ""].map(String::from) };
+        now.parts.push(new.clone());
+        assert_eq!(made_since(&before, &now), [&new]);
     }
 
     #[test]

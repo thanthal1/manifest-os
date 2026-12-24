@@ -8,10 +8,10 @@ for f in disk-stage manifest-os neighbour.sh; do
 done
 win="$(readlink -f /dev/disk/by-id/virtio-windows)" lin="$(readlink -f /dev/disk/by-id/virtio-linux)"
 
-try() { # NAME PLAN
+try() { # NAME PLAN [undo]
     echo "$2" >/run/plan.json
     echo "=== $1"
-    if /tmp/disk-stage /run/plan.json 2>&1; then echo "RESULT $1 ok"; else echo "RESULT $1 refused"; fi
+    if /tmp/disk-stage /run/plan.json "${@:3}" 2>&1; then echo "RESULT $1 ok"; else echo "RESULT $1 refused"; fi
 }
 layout() { lsblk -no NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS "$1"; df -h /mnt | tail -n1; }
 clear_up() { umount -R /mnt 2>/dev/null; swapoff -a; dmsetup remove_all 2>/dev/null; }
@@ -44,7 +44,13 @@ try dirty '{"disk":"'"$win"'","manifest":"x","alongside":{"shrink":"'"$C"'","gb"
 ntfsfix -d "$C" >/dev/null
 try too-big '{"disk":"'"$win"'","manifest":"x","alongside":{"shrink":"'"$C"'","gb":39}}'
 bash /tmp/neighbour.sh check "$win"
-time try windows '{"disk":"'"$win"'","manifest":"x","alongside":{"shrink":"'"$C"'","gb":24},"storage":{"swap_gb":2,"passphrase":"unlock this disk"}}'
+# An install that fails takes its partitions away, and leaves the room it made
+# for the next one.
+time try failed '{"disk":"'"$win"'","manifest":"x","alongside":{"shrink":"'"$C"'","gb":24},"storage":{"swap_gb":2,"passphrase":"unlock this disk"}}' undo
+layout "$win"
+echo "RESULT partitions $(lsblk -lno TYPE "$win" | grep -c part)"
+bash /tmp/neighbour.sh check "$win"
+time try windows '{"disk":"'"$win"'","manifest":"x","alongside":{},"storage":{"swap_gb":2,"passphrase":"unlock this disk"}}'
 layout "$win"; clear_up
 bash /tmp/neighbour.sh check "$win"
 

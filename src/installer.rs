@@ -67,12 +67,22 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         if uefi { "UEFI" } else { "BIOS" },
         if ctx.dry_run { "  [dry-run: nothing will be executed]" } else { "" }
     );
+    let before = match &plan.alongside {
+        Some(_) if !ctx.dry_run => Some(crate::alongside::Table::read(&plan.disk)?),
+        _ => None,
+    };
     let result = run(plan, disk.as_ref(), uefi, ctx);
     // Into the log before it's saved, so a copy on a USB stick says why.
     if let Err(e) = &result {
         println!("\n✗ The install failed: {e:#}");
     }
     save_install_log(&plan.disk, ctx);
+    if let (Some(before), Err(_)) = (before, &result) {
+        crate::storage::release(&plan.disk, ctx);
+        if let Err(e) = crate::alongside::undo(&plan.disk, &before, ctx) {
+            println!("  · couldn't take the unfinished install off the disk: {e:#}");
+        }
+    }
     result
 }
 

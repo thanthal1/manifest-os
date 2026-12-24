@@ -557,6 +557,7 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
                     disk: None,
                     alongside: None,
                     kept: Vec::new(),
+                    disk_changed: Default::default(),
                     storage: Storage::default(),
                     account: None,
                     hostname: None,
@@ -598,6 +599,9 @@ struct Choices {
     alongside: Option<Alongside>,
     /// The other systems this computer goes on having.
     kept: Vec<String>,
+    /// Set by an install that failed after changing the disk's partitions: the
+    /// disk page looks at the disks again when it's next shown.
+    disk_changed: Rc<Cell<bool>>,
     /// How it's laid out.
     storage: Storage,
     /// The person's account and the computer's name, once given.
@@ -1009,6 +1013,12 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
     load_disks(picker.clone());
     let p = picker.clone();
     refresh.connect_clicked(move |_| load_disks(p.clone()));
+    let (p, changed) = (picker.clone(), choices.disk_changed.clone());
+    parts.page.connect_showing(move |_| {
+        if changed.take() {
+            load_disks(p.clone());
+        }
+    });
 
     let nav = nav.clone();
     next.connect_clicked(move |_| {
@@ -1895,9 +1905,9 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
     let (tx, rx) = std::sync::mpsc::channel();
     if let Err(e) = start_install(tx) {
         let _ = std::fs::remove_file(PLAN_FILE);
-        let (nav, disk) = (nav.clone(), choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default());
+        let (nav, choices) = (nav.clone(), choices.clone());
         let message = format!("The installer couldn't start: {e}");
-        glib::idle_add_local_once(move || nav.push(&failed_page(&nav, &message, "", &saved_with_disk(&[], &disk, false))));
+        glib::idle_add_local_once(move || nav.push(&failed_page(&nav, &message, "", &saved_with_disk(&[], &choices, false))));
         return parts.page;
     }
 
@@ -1917,8 +1927,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
     let mut tail = String::new();
     let mut saved: Vec<(String, String)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
-    let (nav, setup, disk) = (nav.clone(), setup.to_string(), choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default());
-    let kept = choices.kept.clone();
+    let (nav, setup, choices) = (nav.clone(), setup.to_string(), choices.clone());
     glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         let secs = began.elapsed().as_secs();
         elapsed.set_label(&format!("{}:{:02}", secs / 60, secs % 60));
@@ -1974,15 +1983,15 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                     let _ = std::fs::remove_file(PLAN_FILE);
                     let touched = current >= 2;
                     let next = match outcome.take() {
-                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &kept, &warnings),
+                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &choices.kept, &warnings),
                         Some(Outcome::Failed(message)) => {
-                            failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &disk, touched))
+                            failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &choices, touched))
                         }
                         _ => failed_page(
                             &nav,
                             &format!("The installer stopped without finishing (exit code {}).", code.map_or("none".into(), |c| c.to_string())),
                             &last_lines(&tail, 40),
-                            &saved_with_disk(&saved, &disk, touched),
+                            &saved_with_disk(&saved, &choices, touched),
                         ),
                     };
                     nav.push(&next);
@@ -2002,10 +2011,17 @@ struct Saved {
     disk: String,
     /// Whether the install got as far as the disk (stage 2).
     touched: bool,
+    /// Set if it was going beside another system: to tell the disk page.
+    beside: Option<Rc<Cell<bool>>>,
 }
 
-fn saved_with_disk(copies: &[(String, String)], disk: &str, touched: bool) -> Saved {
-    Saved { copies: copies.to_vec(), disk: disk.to_string(), touched }
+fn saved_with_disk(copies: &[(String, String)], choices: &Choices, touched: bool) -> Saved {
+    Saved {
+        copies: copies.to_vec(),
+        disk: choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default(),
+        touched,
+        beside: choices.alongside.as_ref().map(|_| choices.disk_changed.clone()),
+    }
 }
 
 fn last_lines(text: &str, n: usize) -> String {
@@ -2073,7 +2089,9 @@ fn saved_text(copies: &[(String, String)]) -> String {
 
 /// The error, the end of the log, and where the log was saved (D10: on a
 /// failure it's copied to every writable USB stick). Try again goes back to
-/// the review page; the disk may be half-written, and the page says so.
+/// the review page; the disk may be half-written, and the page says so. After
+/// an install beside another system it goes back to the disk page instead: the
+/// room is made by now, and the same plan would make it again.
 fn failed_page(nav: &adw::NavigationView, message: &str, tail: &str, saved: &Saved) -> adw::NavigationPage {
     let body = column();
     let status = adw::StatusPage::builder()
@@ -2087,7 +2105,10 @@ fn failed_page(nav: &adw::NavigationView, message: &str, tail: &str, saved: &Sav
         l.add_css_class("dim-label");
         l
     };
-    body.append(&note(if saved.touched {
+    let beside = saved.beside.clone().filter(|_| saved.touched);
+    body.append(&note(if beside.is_some() {
+        "What was on the disk is still there. If room was made for Manifest OS, it's free space now: choose that when you try again."
+    } else if saved.touched {
         "The disk may be partly written. It won't start a working system until an install finishes."
     } else {
         "Nothing on the disk was changed."
@@ -2140,8 +2161,14 @@ fn failed_page(nav: &adw::NavigationView, message: &str, tail: &str, saved: &Sav
         );
     });
     let nav = nav.clone();
-    again.connect_clicked(move |_| {
-        nav.pop_to_tag("review");
+    again.connect_clicked(move |_| match &beside {
+        Some(changed) => {
+            changed.set(true);
+            nav.pop_to_tag("disk");
+        }
+        None => {
+            nav.pop_to_tag("review");
+        }
     });
     parts.page
 }

@@ -339,7 +339,7 @@ pub const ALL_PACKAGES: [&str; 3] = ["lvm2", "btrfs-progs", "xfsprogs"];
 /// Let go of everything using the disk, so the kernel can re-read its partition
 /// table: mounts and swap, then encrypted containers, LVM and RAID on it, which
 /// an earlier attempt or the disk's old system may have left open. Best-effort.
-fn release(disk: &str, ctx: &Ctx) {
+pub fn release(disk: &str, ctx: &Ctx) {
     step("Releasing the disk");
     let _ = ctx.shell(
         &format!(

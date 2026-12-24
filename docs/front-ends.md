@@ -109,6 +109,11 @@ error, so a typo fails loudly instead of being ignored.
 | `root_gb` | Give the system this much, and a separate `/home` the rest. |
 | `swap_gb` | Add a swap partition of this size, inside the encryption if there is any. Compressed swap in memory isn't a disk choice: Manifest OS's base manifest turns it on (`system.zram`). |
 
+An install with `alongside` that fails takes its own partitions away again and
+leaves the room it made as free space. So never run the same plan twice: read
+the disks again, and choose anew. With the same `shrink`, the other system would
+get smaller a second time.
+
 `Storage::problem(disk_bytes, uefi)` says what's wrong with a choice in a
 sentence, and `InstallPlan::layout_problem(disk, uefi)` does for `alongside` and
 `storage` together, as `provision` will. `Storage::summary()` describes it in a line

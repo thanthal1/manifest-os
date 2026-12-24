@@ -244,7 +244,7 @@ def pick(gui, title):
 def beside(gui):
     """Windows stays, and Manifest OS goes in room made beside it."""
     Path("/tmp/dual-boot").touch()
-    install_goes("ok")
+    install_goes("breaks")
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", "Every Question")
@@ -277,11 +277,29 @@ def beside(gui):
     gui.says("A menu lets you choose between Manifest OS and Windows.")
     gui.shot("review")
     gui.button("Install on Pretend NVMe (512 GB)")
+    gui.page("Not installed")
+    gui.says("What was on the disk is still there.")
+    gui.shot("failed")
+    # The same plan again would make Windows smaller twice: the disk is looked
+    # at afresh, and nothing is chosen.
+    install_goes("ok")
+    gui.button("Try again")
+    gui.page("Choose a disk")
+    gui.wait_for("nothing to be chosen", lambda: not gui.usable(gui.one("button", "Continue")), 3)
+    gui.disk("Pretend NVMe")
+    pick(gui, "Keep Windows")
+    gui.fill("Size of Manifest OS, in GB", "60")
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+    gui.button("Install on Pretend NVMe (512 GB)")
     gui.page("Installed")
     gui.shot("done")
     got = plan()
     same("where it goes", (got["disk"], got["alongside"]), ("/dev/pretend0", {"shrink": "/dev/pretend0p2", "gb": 120}))
     same("the layout", got["storage"], {"filesystem": "ext4", "swap_gb": 8})
+    same("the second try", plan(2)["alongside"], {"shrink": "/dev/pretend0p2", "gb": 60})
     accepted()
     log = Path("/out/dry-run.log").read_text()
     for text in "would make /dev/pretend0p2 120 GB smaller", "the boot menu lists Windows too", "keeps local time":

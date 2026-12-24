@@ -33,6 +33,9 @@ want="RESULT hibernated refused
 RESULT dirty refused
 RESULT too-big refused
 NEIGHBOUR unharmed=yes
+RESULT failed ok
+RESULT partitions 4
+NEIGHBOUR unharmed=yes
 RESULT windows ok
 NEIGHBOUR unharmed=yes
 RESULT linux ok

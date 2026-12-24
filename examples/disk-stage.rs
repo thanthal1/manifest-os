@@ -2,7 +2,9 @@
 //! plan, lay the disk out, and leave it mounted at /mnt. As destructive as an
 //! install, so it runs nowhere but in that VM.
 //!
-//!     disk-stage PLAN.json
+//!     disk-stage PLAN.json [undo]
+//!
+//! With `undo` it then does what an install that fails does.
 
 use anyhow::{bail, Context, Result};
 use manifest::exec::Ctx;
@@ -22,5 +24,11 @@ fn main() -> Result<()> {
     if let Some(beside) = &plan.alongside {
         alongside::check(&disk, beside, &ctx)?;
     }
-    storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, &ctx)
+    let before = alongside::Table::read(&plan.disk);
+    storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, &ctx)?;
+    if std::env::args().nth(2).as_deref() == Some("undo") {
+        storage::release(&plan.disk, &ctx);
+        alongside::undo(&plan.disk, &before?, &ctx)?;
+    }
+    Ok(())
 }
