@@ -26,13 +26,28 @@ else:
         "unfinished": True,
         "entries": [entry(20, "unfinished", "Sway Pro"), entry(12, "kept", "Changes made by hand, before applying a manifest"),
                     entry(3, "saved", "Before <the> & new \"desktop\"")],
+        "questions": [
+            {"id": "shade", "type": "select", "label": "Favourite colour", "options": ["red", "green", "blue"], "default": "red", "section": "Looks"},
+            {"id": "extras", "type": "multiselect", "label": "Extras", "options": ["music", "video"], "default": ["music"], "section": "Software"},
+            {"id": "gaming", "type": "boolean", "label": "Games", "default": False, "section": "Software"},
+            {"id": "launcher", "type": "text", "label": "Game launcher", "required": True, "section": "Software", "when": {"gaming": True}},
+            {"id": "token", "type": "secret", "label": "Access token", "description": "For the shop.", "section": "Software"},
+            {"id": "system.timezone", "type": "select", "label": "Time zone", "options": ["Asia/Tokyo", "Europe/Dublin", "UTC"],
+             "section": "Language and region"}],
+        "answers": {"shade": "green", "extras": ["music"], "gaming": False, "system.timezone": "Europe/Dublin"},
         "versions": [entry(n, "versions", f"{n} upgraded — linux 7.3.{n - 1}→7.3.{n}") for n in range(20, 0, -1)],
     }
 
 if args[0] == "__view":
     if how == "unreadable":
         sys.exit("\nerror: reading the recorded manifest: it's broken")
-    if len(args) > 1:
+    if args[1:2] == ["--answers"]:
+        new = json.loads(args[2])
+        with open("/out/previewed.jsonl", "a") as f:
+            print(json.dumps(new), file=f)
+        json.dump({"downloads": "gaming" in new, "waiting": ["/etc/shop.conf"], "changes": [
+            {"kind": "added", "category": "Apps", "detail": "steam"}] if "gaming" in new else []}, sys.stdout)
+    elif len(args) > 1:
         json.dump({"downloads": True, "changes": [
             {"kind": "added", "category": "Apps", "detail": "firefox"}, {"kind": "removed", "category": "Apps", "detail": "htop"},
             {"kind": "removed", "category": "Services", "detail": "sshd"},
@@ -42,6 +57,8 @@ if args[0] == "__view":
         json.dump({**state, **pinned}, sys.stdout)
     sys.exit()
 
+if args[-1] == "-":
+    args[-1] = given = json.load(sys.stdin)
 with open("/out/asked.jsonl", "a") as f:
     print(json.dumps(args), file=f)
 if how == "closed":
@@ -62,6 +79,10 @@ if args[0] in ("snapshot", "rollback"):
     state["entries"].insert(0, {"id": "f" * 40, "date": "2026-12-23T12:00:00+00:00", "title": title, "kind": kind})
     state["by_hand"] = []
     state["unfinished"] = state["unfinished"] and args[0] == "snapshot"
+elif args[0] == "answers":
+    state["answers"].update({k: v for k, v in given.items() if k != "token"})
+    state["entries"].insert(0, {"id": "e" * 40, "date": "2026-12-23T12:00:00+00:00", "title": "Games", "kind": "answered"})
+    state["by_hand"] = []
 elif args[0] == "pin-versions":
     state["held"] = args[1] == "on"
 json.dump(state, open(STATE, "w"))

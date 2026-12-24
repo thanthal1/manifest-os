@@ -518,6 +518,51 @@ def snapshots(app):
     app.shot("pinned")
 
 
+def answers(app):
+    """System Snapshots: changing the answers to the setup's questions."""
+    app.click("page tab", "Answers")
+    app.says("Your Answers")
+    app.says("For the shop. It isn't saved")
+    same("the launcher is asked", "Game launcher" in app.everything_said(), False)
+    app.shot("answers")
+    app.switch("Games")
+    app.button("Review Changes…")
+    app.says("this one is required")
+    app.shot("required")
+    app.button("Undo Changes")
+    app.wait_for("the bar to go", lambda: not app.all("button", "Review Changes…"))
+    app.choose("Favourite colour", 2)
+    app.shot("changed")
+    app.button("Review Changes…")
+    for text in "Change Your Setup?", "Favourite colour: green → blue", "Your answers are saved. To change", "/etc/shop.conf":
+        app.says(text)
+    app.shot("only-saved")
+    app.button("Cancel")
+    time.sleep(0.5)
+    app.switch("Games")
+    app.fill("Game launcher", "steam")
+    app.switch("music")
+    app.fill("Access token", "very secret")
+    app.button("Review Changes…")
+    for text in "Extras: music → nothing", "Games: no → yes", "Game launcher: nothing → steam", "Access token: a new one", "Is added", "It needs the internet":
+        app.says(text)
+    if "very secret" in app.everything_said() or "/etc/shop.conf" in app.everything_said():
+        raise Failed("it shows the secret, or says it's missing")
+    app.shot("review")
+    app.button("Change")
+    app.wait_for("the change to be asked for", lambda: len(asked()) == 1, 30)
+    app.wait_for("the bar to go", lambda: not app.all("button", "Review Changes…"), 30)
+    new = {"shade": "blue", "extras": [], "gaming": True, "launcher": "steam", "token": "very secret"}
+    same("asked for", asked(), [["answers", "--from", new]])
+    if "very secret" in Path("/out/previewed.jsonl").read_text():
+        raise Failed("the secret was given as an argument")
+    same("the token is still there", app.typed(app.field("Access token")), "")
+    same("the launcher", app.typed(app.field("Game launcher")), "steam")
+    app.shot("done")
+    app.click("page tab", "Snapshots")
+    app.says("Answers changed, 23 December 2026, 12:00")
+
+
 def snapshots_wrong(app):
     """System Snapshots, when things go wrong."""
     app.says("reading the recorded manifest: it's broken")
@@ -555,7 +600,7 @@ def main(name):
     env = {**os.environ, "MANIFEST_OS_EXAMPLES": "/tmp/setups", "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1",
            "WLR_RENDERER": "pixman", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo", "GDK_DEBUG": "no-portals",
            "GIO_USE_VFS": "local", "TZ": "UTC", "LD_LIBRARY_PATH": "/tools/usr/lib"}
-    program = "manifest-snapshots" if name.startswith("snapshots") else "manifest-gui"
+    program = "manifest-snapshots" if name.startswith(("snapshots", "answers")) else "manifest-gui"
     Path("/tmp/engine").write_text("unreadable" if name == "snapshots-wrong" else "ok")
     with open("/out/installer.log", "w") as log:
         cage = subprocess.Popen(["cage", "--", f"/built/{program}"], env=env, stdout=log, stderr=log)
@@ -567,7 +612,7 @@ def main(name):
             setup(gui, name.removeprefix("setup:"))
         else:
             {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks,
-             "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
+             "answers": answers, "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")
         said = "ok"

@@ -33,6 +33,10 @@ Each problem names the question's `id` and a `message` a person can read
 answers in the plan, and recompute what's asked whenever an answer changes. Draw the questions with the widgets in
 [design.md](design.md#layout-of-the-installer).
 
+On a system that's running, `manifest answers --json` has the questions with the
+answers they got, and `manifest answers --from -` changes some. System Snapshots
+does that. `src/form.rs` draws the questions for both apps.
+
 ## The live system: the network and the disks
 
 Before an install, a front-end checks that the machine is online and, if it

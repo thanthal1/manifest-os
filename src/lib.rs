@@ -18,4 +18,6 @@ pub mod log;
 pub mod plan;
 pub mod storage;
 #[cfg(feature = "gui")]
+pub mod form;
+#[cfg(feature = "gui")]
 pub mod ui;

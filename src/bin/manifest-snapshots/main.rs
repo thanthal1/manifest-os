@@ -12,10 +12,13 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
+use manifest::manifest::Question;
+use manifest_os::form::{value_text, Form};
 use manifest_os::ui::{background, info_row, toast};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
@@ -48,7 +51,7 @@ struct Entry {
     id: String,
     date: String,
     title: String,
-    /// `applied`, `saved`, `kept`, `returned`, `unfinished` or `versions`.
+    /// `applied`, `answered`, `saved`, `kept`, `returned`, `unfinished` or `versions`.
     kind: String,
 }
 
@@ -58,6 +61,12 @@ struct View {
     desktop: Option<String>,
     packages: usize,
     strata: Vec<String>,
+    /// What the setup asked, and what every install does.
+    #[serde(default)]
+    questions: Vec<Question>,
+    /// The answers now, by question. A secret's isn't known.
+    #[serde(default)]
+    answers: Map<String, Value>,
     by_hand: Vec<Change>,
     /// What an earlier setup left.
     #[serde(default)]
@@ -76,11 +85,15 @@ struct View {
     rolling: Vec<String>,
 }
 
+/// What going back, or other answers, would do.
 #[derive(Debug, Deserialize)]
-struct Return {
+struct Effect {
     changes: Vec<Change>,
     /// Whether it has to install something, which updates the system as well.
     downloads: bool,
+    /// Files that would change, but need a secret.
+    #[serde(default)]
+    waiting: Vec<String>,
 }
 
 /// Ask the engine for something. Blocks.
@@ -123,6 +136,7 @@ fn how(kind: &str) -> &'static str {
         "saved" => "Saved",
         "kept" => "Saved automatically",
         "returned" => "Went back to it",
+        "answered" => "Answers changed",
         "unfinished" => "Didn't finish",
         _ => "Set up",
     }
@@ -194,6 +208,35 @@ fn versions_row(e: &Entry) -> (String, String) {
     }
 }
 
+/// The questions as a form shows them: each starts with its answer now, and a
+/// secret's place is empty.
+fn to_ask(view: &View) -> Vec<Question> {
+    let mut questions = view.questions.clone();
+    for q in &mut questions {
+        q.default = view.answers.get(&q.id).cloned();
+        if q.qtype == "secret" {
+            let about = q.description.take().map(|d| d + " ").unwrap_or_default();
+            q.description = Some(about + "It isn't saved, so it can't be shown. Fill it in only to change it.");
+        }
+    }
+    questions
+}
+
+/// A changed answer in a line: "Favourite colour: red → blue".
+fn answered(q: &Question, was: Option<&Value>, is: &Value) -> String {
+    let words = |v: &Value| match v {
+        Value::Bool(true) => "yes".to_string(),
+        Value::Bool(false) => "no".to_string(),
+        Value::Array(items) => items.iter().map(value_text).collect::<Vec<_>>().join(", "),
+        other => value_text(other),
+    };
+    let shown = |v: Option<&Value>| v.map(words).filter(|t| !t.is_empty()).unwrap_or_else(|| "nothing".into());
+    match q.qtype.as_str() {
+        "secret" => format!("{}: a new one", q.label),
+        _ => format!("{}: {} → {}", q.label, shown(was), shown(Some(is))),
+    }
+}
+
 /// What going back does, by group. An apply switches services off and takes
 /// away the right to administer the computer, and never uninstalls anything.
 fn consequences(changes: &[Change]) -> Vec<(&'static str, Vec<String>)> {
@@ -218,6 +261,12 @@ fn consequences(changes: &[Change]) -> Vec<(&'static str, Vec<String>)> {
     groups
 }
 
+/// The answers in `now` that weren't so `before`.
+fn different(before: &Map<String, Value>, mut now: Map<String, Value>) -> Map<String, Value> {
+    now.retain(|id, answer| before.get(id) != Some(answer));
+    now
+}
+
 // ---------------------------------------------------------------------------
 // the window
 // ---------------------------------------------------------------------------
@@ -227,6 +276,11 @@ struct App {
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     snapshots: adw::Bin,
+    answers: adw::Bin,
+    /// `answers` in the switcher, hidden when there are none.
+    answers_page: adw::ViewStackPage,
+    /// The questions and answers that page was drawn from.
+    drawn: RefCell<Option<Value>>,
     updates: adw::Bin,
     problem: adw::StatusPage,
     /// Set while the switch follows the system, so that doesn't change it.
@@ -246,9 +300,10 @@ fn build(app: &adw::Application) {
         return;
     }
     gtk::Window::set_default_icon_name(APP_ID);
-    let (snapshots, updates) = (adw::Bin::new(), adw::Bin::new());
+    let (snapshots, answers, updates) = (adw::Bin::new(), adw::Bin::new(), adw::Bin::new());
     let pages = adw::ViewStack::new();
     pages.add_titled_with_icon(&snapshots, Some("snapshots"), "Snapshots", "document-open-recent-symbolic");
+    let answers_page = pages.add_titled_with_icon(&answers, Some("answers"), "Answers", "document-edit-symbolic");
     pages.add_titled_with_icon(&updates, Some("updates"), "Updates", "software-update-available-symbolic");
 
     let header = adw::HeaderBar::builder()
@@ -290,6 +345,9 @@ fn build(app: &adw::Application) {
         toasts,
         stack,
         snapshots,
+        answers,
+        answers_page,
+        drawn: RefCell::new(None),
         updates,
         problem,
         following: Cell::new(false),
@@ -327,7 +385,9 @@ impl App {
         let this = self.clone();
         background(|| ask::<View>(&[]), move |got| match got {
             Ok(view) => {
+                this.answers.set_sensitive(true);
                 this.snapshots.set_child(Some(&this.snapshots_page(&view)));
+                this.show_answers(&view);
                 this.updates.set_child(Some(&this.updates_page(&view)));
                 *this.view.borrow_mut() = Some(view);
                 this.stack.set_visible_child_name("content");
@@ -409,6 +469,106 @@ impl App {
         page
     }
 
+    /// Draw the answers page, unless it shows these already: someone may be
+    /// changing something on it.
+    fn show_answers(self: &Rc<Self>, view: &View) {
+        self.answers_page.set_visible(!view.questions.is_empty());
+        let now = serde_json::json!([view.questions, view.answers]);
+        if self.drawn.borrow().as_ref() != Some(&now) {
+            self.answers.set_child(Some(&self.new_answers_page(view)));
+            *self.drawn.borrow_mut() = Some(now);
+        }
+    }
+
+    fn new_answers_page(self: &Rc<Self>, view: &View) -> adw::ToolbarView {
+        let page = adw::PreferencesPage::new();
+        page.add(
+            &adw::PreferencesGroup::builder()
+                .title("Your Answers")
+                .description("What you answered when this computer was set up. Change an answer, and everything that uses it follows. You'll see what changes before anything does.")
+                .build(),
+        );
+        let form = Form::new(to_ask(view));
+        for group in form.groups() {
+            page.add(group);
+        }
+        let undo = gtk::Button::with_label("Undo Changes");
+        let review = gtk::Button::builder().label("Review Changes…").css_classes(["suggested-action"]).build();
+        let bar = gtk::ActionBar::new();
+        bar.pack_start(&undo);
+        bar.pack_end(&review);
+        let content = adw::ToolbarView::builder().content(&page).reveal_bottom_bars(false).build();
+        content.add_bottom_bar(&bar);
+
+        // As the rows show them, which may round a number.
+        let before = Rc::new(form.answers());
+        // Not the form itself: it holds this.
+        let (weak, was, whole) = (Rc::downgrade(&form), before.clone(), content.clone());
+        form.connect_changed(move || {
+            if let Some(form) = weak.upgrade() {
+                whole.set_reveal_bottom_bars(!different(&was, form.asked_answers()).is_empty());
+            }
+        });
+        let this = self.clone();
+        undo.connect_clicked(move |_| {
+            *this.drawn.borrow_mut() = None;
+            if let Some(view) = &*this.view.borrow() {
+                this.show_answers(view);
+            }
+        });
+        let this = self.clone();
+        review.connect_clicked(move |pressed| match form.checked() {
+            Some(answers) => this.preview_answers(pressed, &form.questions, &before, different(&before, answers)),
+            None => toast(&this.toasts, "Some answers need another look."),
+        });
+        content
+    }
+
+    /// Find out what the answers in `new` change, then ask.
+    fn preview_answers(self: &Rc<Self>, pressed: &gtk::Button, questions: &[Question], before: &Map<String, Value>, new: Map<String, Value>) {
+        let asked = |id: &str| questions.iter().find(|q| q.id == id);
+        let lines: Vec<String> =
+            questions.iter().filter_map(|q| Some(answered(q, before.get(&q.id), new.get(&q.id)?))).collect();
+        // Everyone on this computer can see what a program was called with.
+        let secrets = new.keys().any(|id| asked(id).is_some_and(|q| q.qtype == "secret"));
+        let mut open = new.clone();
+        open.retain(|id, _| asked(id).is_some_and(|q| q.qtype != "secret"));
+        let open = Value::Object(open).to_string();
+        pressed.set_sensitive(false);
+        let (this, pressed) = (self.clone(), pressed.clone());
+        background(move || ask::<Effect>(&["--answers", &open]), move |got| {
+            pressed.set_sensitive(true);
+            match got {
+                Ok(effect) => this.confirm_answers(lines, &effect, secrets, Value::Object(new).to_string()),
+                Err(e) => toast(&this.toasts, &e),
+            }
+        });
+    }
+
+    fn confirm_answers(self: &Rc<Self>, lines: Vec<String>, effect: &Effect, secrets: bool, new: String) {
+        let mut groups = vec![("Your answers", lines)];
+        // Nothing has to have been here before.
+        let named = |(title, items)| (if title == "Comes back" { "Is added" } else { title }, items);
+        groups.extend(consequences(&effect.changes).into_iter().map(named));
+        let waits = !secrets && !effect.waiting.is_empty();
+        let mut body = match (effect.changes.is_empty(), secrets) {
+            (false, _) => "This is what's different from now.",
+            (true, true) => "What uses the new secret is set up again.",
+            (true, false) if waits => "Your answers are saved.",
+            (true, false) => "Nothing on this computer uses these answers now. They're saved.",
+        }
+        .to_string();
+        if waits {
+            groups.push(("Stays as it is, since it needs a secret", effect.waiting.clone()));
+            body.push_str(" To change everything that uses these answers, fill in the secret too.");
+        }
+        let this = self.clone();
+        self.ask_first("Change Your Setup?", body, effect.downloads, groups, ("Change", adw::ResponseAppearance::Suggested), move || {
+            let args = vec!["answers".into(), "--from".into(), "-".into()];
+            this.run_with("Changing Your Setup", "Your setup is changed", args, Some(new.clone()));
+        });
+    }
+
     fn updates_page(self: &Rc<Self>, view: &View) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::new();
         let hold = adw::PreferencesGroup::builder()
@@ -427,7 +587,7 @@ impl App {
             }
             let (this, row, on) = (this.clone(), row.clone(), row.is_active());
             row.set_sensitive(false);
-            background(move || change(&["pin-versions", if on { "on" } else { "off" }], |_| ()), move |done| {
+            background(move || change(&["pin-versions", if on { "on" } else { "off" }], None, |_| ()), move |done| {
                 row.set_sensitive(true);
                 if let Err(e) = done {
                     this.following.set(true);
@@ -511,7 +671,7 @@ impl App {
     fn preview(self: &Rc<Self>, pressed: &gtk::Button, entry: &Entry) {
         pressed.set_sensitive(false);
         let (this, pressed, entry, id) = (self.clone(), pressed.clone(), entry.clone(), entry.id.clone());
-        background(move || ask::<Return>(&[&id]), move |got| {
+        background(move || ask::<Effect>(&[&id]), move |got| {
             pressed.set_sensitive(true);
             match got {
                 Ok(back) => this.confirm(&entry, &back),
@@ -520,26 +680,40 @@ impl App {
         });
     }
 
-    fn confirm(self: &Rc<Self>, entry: &Entry, back: &Return) {
-        let mut body = if back.changes.is_empty() {
+    fn confirm(self: &Rc<Self>, entry: &Entry, back: &Effect) {
+        let body = if back.changes.is_empty() {
             "Your setup already matches this snapshot. Going back writes its files and settings again.".to_string()
         } else {
             "This is what's different from now.".to_string()
         };
-        if back.downloads {
+        let (this, id) = (self.clone(), entry.id.clone());
+        let heading = format!("Go Back to “{}”?", entry.title);
+        self.ask_first(&heading, body, back.downloads, consequences(&back.changes), ("Go Back", adw::ResponseAppearance::Destructive), move || {
+            this.run("Going Back", "You're back at the snapshot", vec!["rollback".into(), id.clone()]);
+        });
+    }
+
+    /// Ask before changing the system: `groups` says what happens, under
+    /// headings, and `go` is the button that does it.
+    fn ask_first(
+        &self,
+        heading: &str,
+        mut body: String,
+        downloads: bool,
+        groups: Vec<(&str, Vec<String>)>,
+        go: (&str, adw::ResponseAppearance),
+        then: impl Fn() + 'static,
+    ) {
+        if downloads {
             body.push_str(" It needs the internet, and updates the system too.");
         }
         if self.view.borrow().as_ref().is_some_and(|v| !v.by_hand.is_empty()) {
             body.push_str(" Your latest changes are saved as a snapshot first.");
         }
-        let dialog = adw::AlertDialog::builder()
-            .heading(format!("Go Back to “{}”?", entry.title))
-            .body(body)
-            .close_response("cancel")
-            .build();
-        if !back.changes.is_empty() {
+        let dialog = adw::AlertDialog::builder().heading(heading).body(body).close_response("cancel").build();
+        if !groups.is_empty() {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
-            for (title, items) in consequences(&back.changes) {
+            for (title, items) in groups {
                 column.append(&gtk::Label::builder().label(title).xalign(0.0).wrap(true).css_classes(["heading"]).build());
                 column.append(&gtk::Label::builder().label(items.join("\n")).xalign(0.0).wrap(true).build());
             }
@@ -551,12 +725,9 @@ impl App {
                 .build();
             dialog.set_extra_child(Some(&pane));
         }
-        dialog.add_responses(&[("cancel", "Cancel"), ("back", "Go Back")]);
-        dialog.set_response_appearance("back", adw::ResponseAppearance::Destructive);
-        let (this, id) = (self.clone(), entry.id.clone());
-        dialog.connect_response(Some("back"), move |_, _| {
-            this.run("Going Back", "You're back at the snapshot", vec!["rollback".into(), id.clone()]);
-        });
+        dialog.add_responses(&[("cancel", "Cancel"), ("go", go.0)]);
+        dialog.set_response_appearance("go", go.1);
+        dialog.connect_response(Some("go"), move |_, _| then());
         dialog.present(Some(&self.window));
     }
 
@@ -581,6 +752,11 @@ impl App {
     /// Run the engine as root and show how it's going. It can't be stopped
     /// half-way, so neither can the dialog be closed until it's done.
     fn run(self: &Rc<Self>, title: &str, done: &str, args: Vec<String>) {
+        self.run_with(title, done, args, None);
+    }
+
+    /// [`App::run`], handing the engine `input`: a secret can't be an argument.
+    fn run_with(self: &Rc<Self>, title: &str, done: &str, args: Vec<String>, input: Option<String>) {
         let step = gtk::Label::builder().label("Waiting for your password").wrap(true).css_classes(["heading"]).build();
         let busy = spinner();
         let log = gtk::TextView::builder().editable(false).cursor_visible(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();
@@ -623,14 +799,21 @@ impl App {
             }
         });
 
-        let (this, done) = (self.clone(), done.to_string());
+        let (this, done, answers) = (self.clone(), done.to_string(), input.is_some());
         background(
-            move || change(&args.iter().map(String::as_str).collect::<Vec<_>>(), |line| said.send(line)),
+            move || change(&args.iter().map(String::as_str).collect::<Vec<_>>(), input, |line| said.send(line)),
             move |result| {
                 dialog.set_can_close(true);
                 match result {
                     Ok(()) => {
                         dialog.close();
+                        if answers {
+                            // Drawn again even if it looks the same, so that no
+                            // secret stays in it.
+                            *this.drawn.borrow_mut() = None;
+                            // Until then it shows what's been done already.
+                            this.answers.set_sensitive(false);
+                        }
                         toast(&this.toasts, &done);
                     }
                     // Someone closed the password dialog: they know.
@@ -655,16 +838,20 @@ impl App {
 
 /// Run the engine as root, telling every line it prints. The error is its own
 /// last word, or empty if the person closed the password dialog.
-fn change(args: &[&str], tell: impl Fn(String)) -> Result<(), String> {
+fn change(args: &[&str], input: Option<String>, tell: impl Fn(String)) -> Result<(), String> {
     // One pipe for both, so the lines stay in order.
     let (read, write) = std::io::pipe().map_err(|e| e.to_string())?;
     let err = write.try_clone().map_err(|e| e.to_string())?;
     let mut child = {
         let mut cmd = Command::new("pkexec");
-        cmd.arg(ENGINE).args(args).stdin(Stdio::null()).stdout(write).stderr(err);
+        cmd.arg(ENGINE).args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(write).stderr(err);
         cmd.spawn().map_err(|e| format!("couldn't start pkexec: {e}"))?
         // `cmd` goes here, and with it our ends of the pipe.
     };
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // It fails when the password dialog is closed, which is said below.
+        let _ = stdin.write_all(input.as_bytes());
+    }
     let mut why = String::new();
     for line in BufReader::new(read).split(b'\n').map_while(Result::ok) {
         let line = String::from_utf8_lossy(&line).trim_end().to_string();
@@ -742,6 +929,18 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_answer_in_a_line() {
+        let q = |kind: &str| -> Question {
+            serde_json::from_value(serde_json::json!({ "id": "x", "type": kind, "label": "It" })).unwrap()
+        };
+        let line = |kind: &str, was: Value, is: Value| answered(&q(kind), Some(&was).filter(|w| !w.is_null()), &is);
+        assert_eq!(line("boolean", false.into(), true.into()), "It: no → yes");
+        assert_eq!(line("multiselect", vec!["a", "b"].into(), Value::Array(vec![])), "It: a, b → nothing");
+        assert_eq!(line("text", Value::Null, "c".into()), "It: nothing → c");
+        assert_eq!(line("secret", Value::Null, "hunter22".into()), "It: a new one");
+    }
+
+    #[test]
     fn versions_in_words() {
         let row = |title: &str| versions_row(&Entry { id: String::new(), date: "soon".into(), title: title.into(), kind: "versions".into() });
         let is = |title: &str, subtitle: &str| (title.to_string(), subtitle.to_string());
@@ -757,6 +956,8 @@ mod tests {
             desktop: desktop.map(String::from),
             packages,
             strata: strata.iter().map(|s| s.to_string()).collect(),
+            questions: vec![],
+            answers: Map::new(),
             by_hand: vec![],
             left: vec![],
             unfinished: false,

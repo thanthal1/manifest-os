@@ -112,6 +112,10 @@ password, and asks for one to change anything.
 - **Snapshots:** what was changed by hand, what's left from an earlier setup,
   whether the last one finished, saving it all under a name, and going back to an
   earlier setup after seeing what that changes.
+- **Answers:** what the setup asked and what every install asks, with the answers.
+  Changing some shows what that would do, then runs `manifest answers --from -`. The
+  answers go through standard input, since a secret can't be an argument. The rows
+  are the installer's (`src/form.rs`).
 - **Updates:** holding every package at its version, and going back to the
   versions from before an update.
 
@@ -366,6 +370,7 @@ src/                     crate `manifest-os`, lib `manifest_os`
   bin/manifest-gui/      GTK4 graphical installer (feature `gui`) — i18n catalogs in i18n/
   bin/manifest-snapshots/  System Snapshots, for the installed system (feature `gui`)
   ui.rs                  what the two apps share
+  form.rs                a setup's questions as rows, for both apps
 assets/                  the logo and the base manifest
 iso/
   manifest-os/           archiso profile (derived from releng, rebranded)
