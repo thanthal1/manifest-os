@@ -7,6 +7,7 @@
 //! installer never configures the installed system itself. See the build
 //! philosophy in README.md: fix the engine, not the OS.
 
+use crate::alongside::Alongside;
 use crate::storage::{Filesystem, Storage};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,8 +25,12 @@ const BASE: &str = include_str!("../assets/base.json");
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallPlan {
-    /// The whole disk to erase, e.g. `/dev/sda`.
+    /// The whole disk to install to, e.g. `/dev/sda`. It's erased, unless
+    /// `alongside` says otherwise.
     pub disk: String,
+    /// Keep what's on the disk, and install beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alongside: Option<Alongside>,
     /// How the disk is laid out: filesystem, encryption, a separate `/home`,
     /// a swap partition. Left out, it's one ext4 root filling the disk.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -52,13 +57,32 @@ fn is_default(storage: &Storage) -> bool {
 }
 
 impl InstallPlan {
+    /// What's wrong with the disk choices, if anything, as a person would read
+    /// it. `disk` is `None` only in a dry run that names one that isn't here.
+    pub fn layout_problem(&self, disk: Option<&crate::live::Disk>, uefi: bool) -> Option<String> {
+        let Some(beside) = &self.alongside else {
+            return self.storage.problem(disk.map_or(u64::MAX, |d| d.size_bytes), uefi);
+        };
+        if self.storage.filesystem == Filesystem::Btrfs {
+            // It starts with systemd-boot, which can't start what's on another
+            // EFI partition.
+            return Some("With btrfs, the boot menu can't list the other system. Choose ext4 or XFS.".into());
+        }
+        match disk.map(|d| beside.bytes(d)) {
+            Some(Err(problem)) => Some(problem),
+            Some(Ok(bytes)) => self.storage.problem(bytes, uefi),
+            None => self.storage.problem(u64::MAX, uefi),
+        }
+    }
+
     /// Write the person's choices into a manifest, as `provision` does to the
     /// staged one: the base manifest underneath, a bootloader if it has none,
     /// the account as the first user (with root locked beside it), and the
-    /// hostname. Survey answers aren't
-    /// written here: the engine fills them in. Returns what changed, as
-    /// sentences.
-    pub fn write_into(&self, doc: &mut Value) -> Result<Vec<String>> {
+    /// hostname. `kept` are the other systems the computer goes on having
+    /// ([`crate::live::systems_kept`]), which the boot menu lists. Survey
+    /// answers aren't written here: the engine fills them in. Returns what
+    /// changed, as sentences.
+    pub fn write_into(&self, doc: &mut Value, kept: &[String]) -> Result<Vec<String>> {
         let mut notes = Vec::new();
         let obj = doc.as_object_mut().context("the manifest is not a JSON object")?;
 
@@ -73,6 +97,20 @@ impl InstallPlan {
             if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
                 if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
                     notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
+                }
+            }
+        }
+
+        if !kept.is_empty() {
+            if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
+                boot.entry("other_systems").or_insert(true.into());
+                notes.push(format!("the boot menu lists {} too", kept.join(" and ")));
+            }
+            if kept.iter().any(|s| s == "Windows") {
+                let system = obj.entry("system").or_insert_with(|| serde_json::json!({}));
+                if let Some(system) = system.as_object_mut() {
+                    system.entry("hardware_clock").or_insert("local".into());
+                    notes.push("the computer's clock keeps local time, as Windows expects".to_string());
                 }
             }
         }
@@ -127,9 +165,9 @@ impl InstallPlan {
     /// choices written in, then the survey answers filled in by the engine.
     /// It's what the system keeps as its manifest (hardware conditions
     /// aside, which are settled on the machine). For a review page.
-    pub fn installed_manifest(&self, raw: &str) -> Result<Value> {
+    pub fn installed_manifest(&self, raw: &str, kept: &[String]) -> Result<Value> {
         let mut doc: Value = serde_json::from_str(raw).context("the manifest is not JSON")?;
-        self.write_into(&mut doc)?;
+        self.write_into(&mut doc, kept)?;
         let rendered = manifest::survey::render(&serde_json::to_string(&doc)?, &self.answers)?;
         Ok(serde_json::from_str(&rendered)?)
     }
@@ -249,13 +287,14 @@ mod tests {
             "packages":["{{editor}}"]}"#;
         let plan = InstallPlan {
             disk: "/dev/vda".into(),
+            alongside: None,
             storage: Storage::default(),
             manifest: "x".into(),
             account: Some(Account { username: "ada".into(), password: "pw".into(), full_name: Some("Ada L".into()) }),
             hostname: Some("box".into()),
             answers: serde_json::json!({"editor": "helix", "system.timezone": "UTC"}).as_object().unwrap().clone(),
         };
-        let m = plan.installed_manifest(raw).unwrap();
+        let m = plan.installed_manifest(raw, &[]).unwrap();
         assert_eq!(m["users"][0]["name"], "ada");
         assert_eq!(m["users"][0]["full_name"], "Ada L");
         assert_eq!(m["users"][0]["shell"], "/bin/zsh");
@@ -271,9 +310,9 @@ mod tests {
     #[test]
     fn a_manifest_can_name_its_own_system() {
         let plan: InstallPlan = serde_json::from_str(r#"{"disk":"/dev/vda","manifest":"x"}"#).unwrap();
-        let m = plan.installed_manifest(r#"{"schema_version":"1.0.0","branding":{"name":"Mine"}}"#).unwrap();
+        let m = plan.installed_manifest(r#"{"schema_version":"1.0.0","branding":{"name":"Mine"}}"#, &[]).unwrap();
         assert_eq!(m["branding"], serde_json::json!({"name": "Mine"}));
-        let m = plan.installed_manifest(r#"{"schema_version":"1.0.0"}"#).unwrap();
+        let m = plan.installed_manifest(r#"{"schema_version":"1.0.0"}"#, &[]).unwrap();
         let m = manifest::manifest::Manifest::from_str(&m.to_string()).unwrap();
         assert_eq!(m.branding.unwrap().id(), "manifestos");
         assert_eq!(m.bedrock["init"]["timeout"], 0);
@@ -287,9 +326,30 @@ mod tests {
         )
         .unwrap();
         for raw in [r#"{"schema_version":"1.0.0"}"#, r#"{"schema_version":"1.0.0","boot":{"loader":"grub","timeout":3}}"#] {
-            let m = plan.installed_manifest(raw).unwrap();
+            let m = plan.installed_manifest(raw, &[]).unwrap();
             assert_eq!(m["boot"]["loader"], "systemd-boot");
             assert!(!m.to_string().contains("horse"));
         }
+    }
+
+    #[test]
+    fn a_system_that_stays_is_in_the_boot_menu() {
+        let plan: InstallPlan =
+            serde_json::from_str(r#"{"disk":"/dev/sda","manifest":"x","alongside":{"shrink":"/dev/sda3","gb":60}}"#).unwrap();
+        let raw = r#"{"schema_version":"1.0.0"}"#;
+        let m = plan.installed_manifest(raw, &["Windows".into()]).unwrap();
+        assert_eq!(m["boot"]["other_systems"], true);
+        assert_eq!(m["system"]["hardware_clock"], "local");
+        manifest::manifest::Manifest::from_str(&m.to_string()).unwrap();
+        // Two Linuxes agree on the clock already.
+        let m = plan.installed_manifest(raw, &["Fedora Linux 43".into()]).unwrap();
+        assert_eq!(m["boot"]["other_systems"], true);
+        assert!(m["system"].get("hardware_clock").is_none());
+        // Alone, there's nothing to look for.
+        assert!(plan.installed_manifest(raw, &[]).unwrap()["boot"].get("other_systems").is_none());
+        // The setup has the last word.
+        let own = r#"{"schema_version":"1.0.0","system":{"hardware_clock":"utc"},"boot":{"loader":"grub","other_systems":false}}"#;
+        let m = plan.installed_manifest(own, &["Windows".into()]).unwrap();
+        assert_eq!((&m["boot"]["other_systems"], &m["system"]["hardware_clock"]), (&false.into(), &"utc".into()));
     }
 }

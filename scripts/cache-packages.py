@@ -70,16 +70,36 @@ def wanted(engine, setup):
     asked = json.loads(run(engine, "packages", setup, stdout=subprocess.PIPE).stdout)
     base = json.loads((REPO / "assets/base.json").read_text())
     test = json.loads((REPO / "scripts/vm-test/manifest.json").read_text())
-    names = asked["packages"] + base.get("packages", []) + test["packages"] + ["base", "sudo", "curl", "grub", "efibootmgr"]
+    names = asked["packages"] + base.get("packages", []) + test["packages"] + ["base", "linux-firmware", "mkinitcpio", "sudo", "curl", "git", "grub", "efibootmgr", "os-prober"]
     if base.get("system", {}).get("zram"):
         names.append("zram-generator")
     return list(dict.fromkeys(names)), tuple(sorted(asked["repos"]))
 
 
+def fastest(mirrorlist):
+    """The servers in a mirror list, the ones that are quick right now first:
+    on a slow evening they differ tenfold."""
+    servers = [l.split("=", 1)[1].strip() for l in mirrorlist.read_text().splitlines() if l.startswith("Server")][:12]
+    servers += [s for s in EXTRA_MIRRORS if s not in servers]
+
+    def speed(server):
+        url = server.replace("$repo", "extra").replace("$arch", "x86_64") + "/extra.db"
+        got = subprocess.run(["curl", "-sfL", "--max-time", "6", "-o", "/dev/null", "-w", "%{speed_download}", url],
+                             text=True, stdout=subprocess.PIPE).stdout
+        return float(got or 0)
+    # One at a time: together they'd measure each other.
+    timed = sorted(((speed(s), s) for s in servers), reverse=True)
+    print(f"fastest mirror now: {timed[0][1]} ({timed[0][0] / 1000:.0f} kB/s)", flush=True)
+    return [s for _, s in timed]
+
+
+EXTRA_MIRRORS = ["https://mirrors.xmission.com/archlinux/$repo/os/$arch", "https://mirrors.mit.edu/archlinux/$repo/os/$arch"]
+
+
 class Pacman:
     """pacman on an empty system with the repositories a setup uses."""
 
-    def __init__(self, repos):
+    def __init__(self, repos, online):
         self.dir = STATE / ("-".join(("arch", *repos)))
         (self.dir / "db").mkdir(parents=True, exist_ok=True)
         arch = REPO / "iso/cache/mirrorlist"
@@ -90,6 +110,9 @@ class Pacman:
         lines = ["[options]", "Architecture = x86_64", "SigLevel = Required DatabaseOptional", "ParallelDownloads = 5", "DisableDownloadTimeout"]
         for repo in order:
             lines += [f"[{repo}]", f"Include = {'/etc/pacman.d/cachyos-mirrorlist' if repo == 'cachyos' else arch}"]
+        if online:
+            quick = "\n".join(f"Server = {s}" for s in fastest(arch))
+            lines = [quick if line == f"Include = {arch}" else line for line in lines]
         self.conf = self.dir / "pacman.conf"
         self.conf.write_text("\n".join(lines) + "\n")
         self.repos = order
@@ -166,12 +189,13 @@ def main():
     engine = opt.engine or newest_engine()
     CACHE.mkdir(parents=True, exist_ok=True)
 
+    online = not (opt.offline or opt.list)
     failed, refreshed, sums = [], {}, {}
     for setup in setups:
         names, repos = wanted(engine, setup)
         if repos not in refreshed:
-            refreshed[repos] = Pacman(repos)
-            refreshed[repos].refresh(online=not (opt.offline or opt.list))
+            refreshed[repos] = Pacman(repos, online)
+            refreshed[repos].refresh(online)
             sums[repos] = refreshed[repos].checksums()
         pacman, known = refreshed[repos], sums[repos]
         if missing := [r for r in pacman.repos if not (pacman.dir / f"db/sync/{r}.db").is_file()]:

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Root, but only for the test that looks into the disks.
+[ -e /tmp/dual-boot ] && [ "$*" = -u ] && { echo 0; exit; }
+exec /usr/bin/id "$@"

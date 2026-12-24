@@ -156,6 +156,16 @@ fn run() -> Result<()> {
                     if let Some(problem) = &d.problem {
                         println!("    can't be installed to: {problem}");
                     }
+                    for r in &d.room {
+                        let most = live::human_size(r.most_bytes);
+                        match &r.shrink {
+                            Some(p) => println!("    room beside {}: up to {most}, by making {p} smaller", r.holds),
+                            None => println!("    room beside what's there: {most} free"),
+                        }
+                    }
+                    if let Some(why) = &d.no_room {
+                        println!("    no room beside what's there: {why}");
+                    }
                 }
             }
             Ok(())
@@ -223,6 +233,7 @@ fn run() -> Result<()> {
                     };
                     InstallPlan {
                         disk,
+                        alongside: None,
                         storage: Default::default(),
                         manifest,
                         account,

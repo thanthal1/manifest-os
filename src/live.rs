@@ -15,6 +15,7 @@
 //! reading `iwctl`'s tables: the data comes structured, and a passphrase is
 //! written to iwd's own network file, never put on a command line.
 
+use crate::alongside::Room;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -370,6 +371,11 @@ pub struct Disk {
     /// Why it can't be installed to, as a person would read it; `None` if it
     /// can.
     pub problem: Option<String>,
+    /// Where Manifest OS could go while keeping what's on it. Found only when
+    /// running as root.
+    pub room: Vec<Room>,
+    /// Why there's nowhere, as a person would read it, if there isn't.
+    pub no_room: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -381,8 +387,18 @@ pub struct Partition {
     /// A name for it: the filesystem's label, else the partition's, else what
     /// its filesystem suggests (`EFI`, `Windows`, `Linux`, `Swap`).
     pub label: String,
+    /// The operating system on it, if any, and how full it is. Both need root.
+    pub system: Option<String>,
+    pub used_bytes: Option<u64>,
+    /// Windows is hibernated on it, which "Shut down" does too (Fast Startup):
+    /// it has the drive's state in memory, so nothing else may change it.
     #[serde(skip)]
-    mountpoint: Option<String>,
+    pub hibernated: bool,
+    /// It has Windows's boot loader on it.
+    #[serde(skip)]
+    pub starts_windows: bool,
+    #[serde(skip)]
+    pub(crate) mountpoint: Option<String>,
 }
 
 impl Disk {
@@ -451,7 +467,10 @@ fn all_disks() -> Result<Vec<Disk>> {
     if is_root() {
         for disk in &mut disks {
             if !is_live_medium(disk) {
+                look_into(&mut disk.partitions);
                 disk.systems = systems_on(&disk.partitions);
+                let table = crate::alongside::Table::read(&disk.path).ok();
+                (disk.room, disk.no_room) = crate::alongside::rooms(disk, table.as_ref(), crate::installer::is_uefi());
             }
         }
     }
@@ -518,7 +537,17 @@ fn disks_from(tree: &Value) -> Vec<Disk> {
                     .into_iter()
                     .find(|l| !l.is_empty())
                     .unwrap_or_else(|| kind_of(&fstype).to_string());
-                Partition { path: text(p, "path"), size_bytes: size(p), fstype, label, mountpoint: mounts(p).into_iter().next() }
+                Partition {
+                    path: text(p, "path"),
+                    size_bytes: size(p),
+                    fstype,
+                    label,
+                    system: None,
+                    used_bytes: None,
+                    hibernated: false,
+                    starts_windows: false,
+                    mountpoint: mounts(p).into_iter().next(),
+                }
             })
             .collect();
         let problem = if live {
@@ -543,6 +572,8 @@ fn disks_from(tree: &Value) -> Vec<Disk> {
             partitions,
             systems: Vec::new(),
             problem,
+            room: Vec::new(),
+            no_room: None,
         });
     }
     disks.sort_by_key(|d| (d.removable || d.transport == "usb", d.path.clone()));
@@ -553,7 +584,7 @@ fn disks_from(tree: &Value) -> Vec<Disk> {
 fn kind_of(fstype: &str) -> &'static str {
     match fstype {
         "vfat" => "EFI",
-        "ntfs" => "Windows",
+        "ntfs" | "BitLocker" => "Windows",
         "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" => "Linux",
         "swap" => "Swap",
         "crypto_LUKS" => "Encrypted",
@@ -568,35 +599,84 @@ fn is_root() -> bool {
     Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
 }
 
-/// The operating systems on these partitions, by name. Each partition that
-/// could hold one is mounted read-only to look, unless it's already mounted.
-fn systems_on(partitions: &[Partition]) -> Vec<String> {
-    let mut found = Vec::new();
-    for (n, p) in partitions.iter().enumerate() {
-        if !matches!(p.fstype.as_str(), "ntfs" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs") {
+/// Look into each partition that could hold a system: which one it holds, and
+/// how full it is. Each is mounted read-only for it, unless it's mounted.
+fn look_into(partitions: &mut [Partition]) {
+    for (n, p) in partitions.iter_mut().enumerate() {
+        // Not even a journal is replayed: a hibernated Linux still counts on it.
+        let options = match p.fstype.as_str() {
+            "ntfs" | "f2fs" | "vfat" => "ro",
+            "ext2" | "ext3" | "ext4" => "ro,noload",
+            "btrfs" => "ro,rescue=nologreplay",
+            "xfs" => "ro,norecovery",
+            _ => continue,
+        };
+        if let Some(dir) = p.mountpoint.clone() {
+            look_at(p, Path::new(&dir));
             continue;
         }
-        let name = match &p.mountpoint {
-            Some(dir) => system_in(Path::new(dir)),
-            None => {
-                let dir = format!("/run/manifest-os/probe-{}-{n}", std::process::id());
-                let _ = std::fs::create_dir_all(&dir);
-                let mounted = Command::new("mount").args(["-o", "ro", &p.path, &dir]).output().is_ok_and(|o| o.status.success());
-                let name = if mounted { system_in(Path::new(&dir)) } else { None };
-                if mounted {
-                    let _ = Command::new("umount").arg(&dir).output();
-                }
-                let _ = std::fs::remove_dir(&dir);
-                name
-            }
-        };
-        if let Some(name) = name {
-            if !found.contains(&name) {
-                found.push(name);
+        let dir = format!("/run/manifest-os/probe-{}-{n}", std::process::id());
+        let _ = std::fs::create_dir_all(&dir);
+        if Command::new("mount").args(["-o", options, &p.path, &dir]).output().is_ok_and(|o| o.status.success()) {
+            look_at(p, Path::new(&dir));
+            let _ = Command::new("umount").arg(&dir).output();
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
+
+fn look_at(p: &mut Partition, root: &Path) {
+    p.system = system_in(root);
+    p.used_bytes = Command::new("df")
+        .args(["--block-size=1", "--output=used"])
+        .arg(root)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1)?.trim().parse().ok());
+    p.starts_windows = root.join("EFI/Microsoft/Boot/bootmgfw.efi").is_file();
+    p.hibernated = p.fstype == "ntfs" && hibernated(root);
+}
+
+/// Whether Windows left its memory on this drive to come back to.
+fn hibernated(root: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0; 4];
+    std::fs::File::open(root.join("hiberfil.sys")).and_then(|mut f| f.read_exact(&mut start)).is_ok()
+        && start.eq_ignore_ascii_case(b"hibr")
+}
+
+/// The systems on a disk's partitions, by name.
+fn systems_on(partitions: &[Partition]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for name in partitions.iter().filter_map(|p| p.system.as_ref()) {
+        if !found.contains(name) {
+            found.push(name.clone());
+        }
+    }
+    // Windows on one disk may start from another.
+    if partitions.iter().any(|p| p.starts_windows) && !found.iter().any(|n| n == "Windows") {
+        found.push(WINDOWS_LOADER.to_string());
+    }
+    found
+}
+
+const WINDOWS_LOADER: &str = "the files Windows starts from";
+
+/// The other systems this computer goes on having once Manifest OS is on
+/// `disk`, for its boot menu: those on its other disks (`all`), and on this one
+/// if it isn't erased. External disks come and go, so they don't count.
+pub fn systems_kept(all: &[Disk], disk: &str, keeps_this_one: bool) -> Vec<String> {
+    let real = std::fs::canonicalize(disk).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| disk.to_string());
+    let mut out: Vec<String> = Vec::new();
+    for d in all {
+        let kept = if d.path == real { keeps_this_one } else { !d.removable && d.transport != "usb" };
+        for system in d.systems.iter().filter(|s| kept && *s != WINDOWS_LOADER) {
+            if !out.contains(system) {
+                out.push(system.clone());
             }
         }
     }
-    found
+    out
 }
 
 /// The system installed in `root`, if any: Windows, or a Linux by its

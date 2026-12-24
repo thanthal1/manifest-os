@@ -1,0 +1,8 @@
+#!/bin/sh
+# Windows's own layout, filling the pretend NVMe disk.
+[ "$*" = "--json /dev/pretend0" ] || exit 1
+cat <<'JSON'
+{"partitiontable":{"label":"gpt","firstlba":34,"lastlba":1000215182,"sectorsize":512,"partitions":[
+{"node":"/dev/pretend0p1","start":2048,"size":532480,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"A"},
+{"node":"/dev/pretend0p2","start":534528,"size":998046875,"type":"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7","uuid":"B"}]}}
+JSON

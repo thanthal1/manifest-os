@@ -9,6 +9,7 @@
 //! Bedrock Linux ([`bedrock`]). Everything about what the installed system *is*
 //! comes from the manifest.
 
+pub mod alongside;
 pub mod bedrock;
 pub mod events;
 pub mod installer;

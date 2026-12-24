@@ -3,8 +3,8 @@
 //! It does only what a manifest can't:
 //!
 //! 1. **The live environment**: network, clock, mirrors, keyring.
-//! 2. **The disk**: erase, partition, encrypt, format, mount
-//!    ([`crate::storage`]).
+//! 2. **The disk**: erase it or make room beside what's there, partition,
+//!    encrypt, format, mount ([`crate::storage`], [`crate::alongside`]).
 //! 3. **The base**: `pacstrap` a minimal Arch, `genfstab`.
 //! 4. **The manifest**: run `manifest install` inside the new root, on the
 //!    manifest with the person's choices written into it as ordinary fields
@@ -19,8 +19,7 @@
 //! changes. This file never grows a step that configures the installed system
 //! by itself (see "Build philosophy" in README.md).
 //!
-//! Installs erase a whole disk; how it's laid out is [`crate::storage`].
-//! RAID1 and installing alongside another system are still to come.
+//! RAID1 is still to come.
 
 use crate::bedrock;
 use crate::events::{self, stage, step};
@@ -38,20 +37,20 @@ const STAGE: &str = "/run/manifest-os-stage";
 const STAGED: &str = "/run/manifest-os-stage/manifest.json";
 const ANSWERS: &str = "/run/manifest-os-stage/answers.json";
 
-/// Run a whole install. Destructive: erases `plan.disk`.
+/// Run a whole install. Destructive: erases `plan.disk`, or repartitions it.
 pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     if plan.disk.trim().is_empty() {
         bail!("no target disk given");
     }
     // Refuse the live medium, a partition, a read-only or too-small disk
     // before anything is touched, whichever front-end wrote the plan.
-    let size = match crate::live::check_install_disk(&plan.disk) {
-        Ok(disk) => disk.size_bytes,
+    let disk = match crate::live::check_install_disk(&plan.disk) {
+        Ok(disk) => Some(disk),
         // A dry run may name a disk that isn't here.
-        Err(_) if ctx.dry_run => u64::MAX,
+        Err(_) if ctx.dry_run => None,
         Err(e) => return Err(e),
     };
-    if let Some(problem) = plan.storage.problem(size, is_uefi()) {
+    if let Some(problem) = plan.layout_problem(disk.as_ref(), is_uefi()) {
         bail!("the disk can't be laid out like that: {problem}");
     }
     let uefi = is_uefi();
@@ -68,7 +67,7 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         if uefi { "UEFI" } else { "BIOS" },
         if ctx.dry_run { "  [dry-run: nothing will be executed]" } else { "" }
     );
-    let result = run(plan, uefi, ctx);
+    let result = run(plan, disk.as_ref(), uefi, ctx);
     // Into the log before it's saved, so a copy on a USB stick says why.
     if let Err(e) = &result {
         println!("\n✗ The install failed: {e:#}");
@@ -77,10 +76,13 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     result
 }
 
-fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
+fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &Ctx) -> Result<()> {
     // 1. The live environment. Everything that can fail without touching the
     //    disk is checked here, before the disk is erased.
     stage(1);
+    if let (Some(beside), Some(disk)) = (&plan.alongside, disk) {
+        crate::alongside::check(disk, beside, ctx)?;
+    }
     ensure_online(ctx)?;
     // The clock first: a manifest from a URL needs working HTTPS.
     fix_clock(ctx);
@@ -94,7 +96,7 @@ fn run(plan: &InstallPlan, uefi: bool, ctx: &Ctx) -> Result<()> {
     // 2. The disk.
     stage(2);
     println!("  · layout: {}", plan.storage.summary());
-    crate::storage::prepare(&plan.disk, &plan.storage, uefi, ctx)?;
+    crate::storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, ctx)?;
     setup_install_zram(ctx)?;
 
     // 3. The base.
@@ -263,7 +265,8 @@ fn prepare_manifest(plan: &InstallPlan) -> Result<(String, manifest::manifest::M
     let raw = read_manifest(&plan.manifest)?;
     let mut doc: serde_json::Value =
         serde_json::from_str(&raw).with_context(|| format!("the manifest ({}) is not JSON", plan.manifest))?;
-    for note in plan.write_into(&mut doc)? {
+    let kept = crate::live::systems_kept(&crate::live::disks().unwrap_or_default(), &plan.disk, plan.alongside.is_some());
+    for note in plan.write_into(&mut doc, &kept)? {
         println!("  · {note}");
     }
     let text = serde_json::to_string_pretty(&doc)?;

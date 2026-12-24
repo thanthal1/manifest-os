@@ -15,6 +15,7 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
+use manifest_os::alongside::{self, Alongside, Room};
 use manifest_os::live;
 use manifest_os::storage::{self, Filesystem, Storage};
 use manifest_os::ui::{background, info_row, toast};
@@ -203,7 +204,7 @@ fn welcome_page(app: &adw::Application, nav: &adw::NavigationView) -> adw::Navig
     let name = gtk::Label::new(Some("Manifest OS"));
     name.add_css_class("title-1");
     let sentence = gtk::Label::builder()
-        .label("Build a whole system from a manifest. Installing erases the disk you choose.")
+        .label("Build a whole system from a manifest. It can take a whole disk, or go beside the system you have.")
         .wrap(true)
         .justify(gtk::Justification::Center)
         .build();
@@ -554,6 +555,8 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
                     manifest: path.clone(),
                     answers: serde_json::Map::new(),
                     disk: None,
+                    alongside: None,
+                    kept: Vec::new(),
                     storage: Storage::default(),
                     account: None,
                     hostname: None,
@@ -589,8 +592,12 @@ use std::cell::Cell;
 struct Choices {
     manifest: PathBuf,
     answers: Map<String, Value>,
-    /// The disk to erase, once chosen.
+    /// The disk to install to, once chosen.
     disk: Option<live::Disk>,
+    /// Where on it, if what's there stays. Otherwise it's erased.
+    alongside: Option<Alongside>,
+    /// The other systems this computer goes on having.
+    kept: Vec<String>,
     /// How it's laid out.
     storage: Storage,
     /// The person's account and the computer's name, once given.
@@ -961,17 +968,19 @@ fn value_text(v: &Value) -> String {
 // The disk
 // ---------------------------------------------------------------------------
 
-/// Choose the disk to install to: the whole disk, erased. The page only names
-/// it; nothing is erased until the install starts, after the review page.
+/// Choose the disk to install to, and whether what's on it stays. Nothing
+/// happens to it until the install starts, after the review page.
 fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Question>) -> adw::NavigationPage {
     let body = column();
     body.append(&heading(
         "Choose a disk",
-        "Manifest OS takes the whole disk, and everything on it is erased. Nothing is erased until you start the install, after reviewing it.",
+        "Manifest OS can take a whole disk, or go beside the system that's on it. Nothing changes until you start the install, after reviewing it.",
     ));
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
     list.add_css_class("boxed-list");
     body.append(&list);
+    let place = Rc::new(PlaceRows::new());
+    body.append(&place.group);
     let warning = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
     warning.add_css_class("warning");
     body.append(&warning);
@@ -993,7 +1002,9 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
         next: next.clone(),
         refresh: refresh.clone(),
         layout: layout.clone(),
-        chosen: std::cell::RefCell::new(None),
+        place,
+        disks: Default::default(),
+        chosen: Default::default(),
     });
     load_disks(picker.clone());
     let p = picker.clone();
@@ -1002,16 +1013,23 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
     let nav = nav.clone();
     next.connect_clicked(move |_| {
         let Some(disk) = picker.chosen.borrow().clone() else { return };
-        let found = layout.read().and_then(|s| match s.problem(disk.size_bytes, manifest_os::installer::is_uefi()) {
-            Some(p) => Err(p),
-            None => Ok(s),
+        let Some(place) = picker.place.chosen() else { return };
+        let found = layout.read().and_then(|storage| {
+            let mut choices = choices.clone();
+            choices.kept = live::systems_kept(&picker.disks.borrow(), &disk.path, place.is_some());
+            choices.alongside = place;
+            choices.storage = storage;
+            match choices.plan().layout_problem(Some(&disk), manifest_os::installer::is_uefi()) {
+                Some(problem) => Err(problem),
+                None => {
+                    choices.disk = Some(disk);
+                    Ok(choices)
+                }
+            }
         });
         match found {
-            Ok(storage) => {
+            Ok(choices) => {
                 problem.set_visible(false);
-                let mut choices = choices.clone();
-                choices.disk = Some(disk);
-                choices.storage = storage;
                 nav.push(&account_page(&nav, choices, questions.clone()));
             }
             Err(p) => {
@@ -1073,7 +1091,7 @@ impl LayoutRows {
 
         let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", from.root_gb.is_some());
         let (root_row, root_size) =
-            size("Size of the system, in GB", "/home gets the rest of the disk", from.root_gb.unwrap_or(80), storage::MIN_ROOT_GB);
+            size("Size of the system, in GB", "/home gets the rest", from.root_gb.unwrap_or(80), storage::MIN_ROOT_GB);
         home.add_row(&root_row);
 
         let swap = option("Swap partition", "More room when memory runs out. Compressed swap in memory is always on", from.swap_gb.is_some());
@@ -1150,28 +1168,160 @@ impl LayoutRows {
     }
 }
 
+/// What happens to what's on the chosen disk: erased, or kept with Manifest OS
+/// beside it. Not shown for a disk where there's nothing to keep.
+struct PlaceRows {
+    group: adw::PreferencesGroup,
+    rows: std::cell::RefCell<Vec<PlaceRow>>,
+    size_row: adw::ActionRow,
+    size: gtk::SpinButton,
+}
+
+struct PlaceRow {
+    row: adw::ActionRow,
+    check: gtk::CheckButton,
+    /// `None` erases the disk.
+    room: Option<Room>,
+}
+
+impl PlaceRows {
+    fn new() -> PlaceRows {
+        let (size_row, size) = number_row("Size of Manifest OS, in GB", "", f64::from(alongside::MIN_GB), 100_000.0, 1.0);
+        let group = adw::PreferencesGroup::builder().title("What's on it now").visible(false).build();
+        PlaceRows { group, rows: Default::default(), size_row, size }
+    }
+
+    /// Offer what `disk` allows. A disk with a system that could stay has
+    /// nothing chosen: whether to erase that is no default's to say.
+    fn offer(self: &Rc<Self>, disk: Option<&live::Disk>, picker: &Rc<DiskPicker>) {
+        for old in self.rows.borrow_mut().drain(..) {
+            self.group.remove(&old.row);
+        }
+        if self.size_row.parent().is_some() {
+            self.group.remove(&self.size_row);
+        }
+        let Some(disk) = disk else {
+            self.group.set_visible(false);
+            return;
+        };
+        let mut offers: Vec<(String, String, Option<Room>)> = disk
+            .room
+            .iter()
+            .map(|r| match &r.shrink {
+                Some(_) => (
+                    format!("Keep {}", r.holds),
+                    format!("Its drive gets smaller, by up to {}, and Manifest OS goes beside it", live::human_size(r.most_bytes)),
+                    Some(r.clone()),
+                ),
+                None => (
+                    "Use the free space".to_string(),
+                    format!("{} is free. Everything on the disk stays", live::human_size(r.most_bytes)),
+                    Some(r.clone()),
+                ),
+            })
+            .collect();
+        offers.push(("Erase the whole disk".to_string(), erase_warning(disk), None));
+
+        let mut rows = self.rows.borrow_mut();
+        let mut first: Option<gtk::CheckButton> = None;
+        for (title, subtitle, room) in offers {
+            let row = info_row(&title, &subtitle);
+            let check = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
+            check.set_group(first.as_ref());
+            first.get_or_insert_with(|| check.clone());
+            row.add_suffix(&check);
+            row.set_activatable_widget(Some(&check));
+            let (me, picker) = (Rc::downgrade(self), Rc::downgrade(picker));
+            let most = room.as_ref().filter(|r| r.shrink.is_some()).map(|r| r.most_bytes);
+            check.connect_toggled(move |c| {
+                let (Some(me), Some(picker), true) = (me.upgrade(), picker.upgrade(), c.is_active()) else { return };
+                me.size_row.set_visible(most.is_some());
+                if let Some(most) = most {
+                    let most = (most / 1_000_000_000) as f64;
+                    me.size.set_range(f64::from(alongside::MIN_GB), most);
+                    me.size.set_value((most / 2.0).floor());
+                    me.size_row.set_subtitle(&format!("Up to {most}. The rest stays with the other system"));
+                }
+                picker.placed();
+            });
+            self.group.add(&row);
+            rows.push(PlaceRow { row, check, room });
+        }
+        if let Some(why) = disk.no_room.as_ref().filter(|_| !disk.systems.is_empty()) {
+            let row = info_row(&format!("Keep {}", disk.systems.join(" and ")), why);
+            row.set_sensitive(false);
+            self.group.add(&row);
+            // Never chosen: there's nothing to keep it by.
+            rows.push(PlaceRow { row, check: gtk::CheckButton::new(), room: None });
+        }
+        self.group.add(&self.size_row);
+        self.size_row.set_visible(false);
+        self.group.set_visible(!disk.room.is_empty() || disk.no_room.as_ref().is_some_and(|_| !disk.systems.is_empty()));
+        let erase = rows.iter().find(|r| r.room.is_none()).map(|r| r.check.clone());
+        drop(rows);
+        if disk.room.is_empty() || disk.systems.is_empty() {
+            if let Some(erase) = erase {
+                erase.set_active(true);
+            }
+        }
+    }
+
+    /// What's chosen, if anything is: `Some(None)` erases the disk.
+    fn chosen(&self) -> Option<Option<Alongside>> {
+        let rows = self.rows.borrow();
+        let row = rows.iter().find(|r| r.check.is_active())?;
+        Some(row.room.as_ref().map(|room| Alongside {
+            shrink: room.shrink.clone(),
+            gb: room.shrink.is_some().then(|| self.size.value() as u32),
+        }))
+    }
+}
+
 struct DiskPicker {
     list: gtk::ListBox,
-    /// What will be lost, once a disk is chosen.
+    /// What will be lost, or what's at risk, once that's chosen.
     warning: gtk::Label,
     next: gtk::Button,
     refresh: gtk::Button,
     layout: Rc<LayoutRows>,
+    place: Rc<PlaceRows>,
+    disks: std::cell::RefCell<Vec<live::Disk>>,
     chosen: std::cell::RefCell<Option<live::Disk>>,
 }
 
 impl DiskPicker {
-    fn choose(&self, disk: Option<live::Disk>) {
-        match &disk {
-            Some(d) => {
-                self.layout.suggest(d.size_bytes);
-                self.warning.set_text(&erase_warning(d));
-                self.warning.set_visible(true);
-            }
-            None => self.warning.set_visible(false),
+    fn choose(self: &Rc<Self>, disk: Option<live::Disk>) {
+        *self.chosen.borrow_mut() = disk.clone();
+        self.place.offer(disk.as_ref(), self);
+        self.placed();
+    }
+
+    /// Bring the rest of the page in line with the disk and what happens to it.
+    fn placed(&self) {
+        let chosen = self.chosen.borrow();
+        let place = chosen.as_ref().and_then(|d| Some((d, self.place.chosen()?)));
+        self.next.set_sensitive(place.is_some());
+        self.warning.set_visible(place.is_some());
+        if let Some((disk, beside)) = place {
+            let bytes = beside.as_ref().and_then(|b| b.bytes(disk).ok()).unwrap_or(disk.size_bytes);
+            self.layout.suggest(bytes);
+            self.warning.set_text(&match beside {
+                Some(_) => KEEP_WARNING.to_string(),
+                None => erase_warning(disk),
+            });
         }
-        self.next.set_sensitive(disk.is_some());
-        *self.chosen.borrow_mut() = disk;
+    }
+}
+
+const KEEP_WARNING: &str =
+    "What's on the disk stays. Still, copy anything you can't lose somewhere else first: changing a disk's partitions is never without risk.";
+
+/// What happens to the disk, for the review: "Windows stays, 80 GB smaller…"
+fn keep_summary(disk: &live::Disk, beside: &Alongside) -> String {
+    let holds = disk.room.iter().find(|r| r.shrink == beside.shrink).map(|r| r.holds.as_str()).unwrap_or_default();
+    match beside.gb {
+        Some(gb) => format!("{holds} stays, and its drive gets {gb} GB smaller. Manifest OS goes in that room."),
+        None => "Everything on it stays. Manifest OS goes in the free space.".to_string(),
     }
 }
 
@@ -1233,6 +1383,7 @@ fn load_disks(picker: Rc<DiskPicker>) {
             picker.list.append(&row);
             return;
         }
+        *picker.disks.borrow_mut() = disks.clone();
         let usable = disks.iter().filter(|d| d.problem.is_none()).count();
         let mut group: Option<gtk::CheckButton> = None;
         for disk in disks {
@@ -1415,6 +1566,7 @@ impl Choices {
     fn plan(&self) -> manifest_os::plan::InstallPlan {
         manifest_os::plan::InstallPlan {
             disk: self.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default(),
+            alongside: self.alongside.clone(),
             storage: self.storage.clone(),
             manifest: self.manifest.to_string_lossy().into_owned(),
             account: self.account.clone(),
@@ -1429,7 +1581,7 @@ impl Choices {
 fn shown_manifest(choices: &Choices, questions: &[Question]) -> Result<String, String> {
     let raw = std::fs::read_to_string(&choices.manifest)
         .map_err(|e| format!("Can't read {}: {e}", choices.manifest.display()))?;
-    let mut m = choices.plan().installed_manifest(&raw).map_err(|e| format!("{e:#}"))?;
+    let mut m = choices.plan().installed_manifest(&raw, &choices.kept).map_err(|e| format!("{e:#}"))?;
     if let Some(users) = m.get_mut("users").and_then(Value::as_array_mut) {
         for u in users.iter_mut().filter_map(Value::as_object_mut) {
             if u.contains_key("password") {
@@ -1489,10 +1641,18 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
     let disk_title = choices.disk.as_ref().map(|d| d.title()).unwrap_or_default();
     if let Some(d) = &choices.disk {
         let group = adw::PreferencesGroup::builder().title("Disk").build();
-        let row = info_row(&d.title(), &erase_warning(d));
+        let row = info_row(&d.title(), &choices.alongside.as_ref().map_or_else(|| erase_warning(d), |b| keep_summary(d, b)));
         row.add_prefix(&gtk::Image::from_icon_name("drive-harddisk-symbolic"));
         group.add(&row);
         group.add(&info_row("Layout", &choices.storage.summary()));
+        if choices.alongside.is_some() {
+            let row = info_row("Before you install", KEEP_WARNING);
+            row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+            group.add(&row);
+        }
+        if !choices.kept.is_empty() {
+            group.add(&info_row("Starting the computer", &format!("A menu lets you choose between Manifest OS and {}.", choices.kept.join(", "))));
+        }
         body.append(&group);
     }
 
@@ -1557,7 +1717,13 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
     body.append(&note);
 
     let parts = page_parts("Review", "review", &body);
-    let install = continue_bar(&parts, &format!("Erase {disk_title} and install"));
+    let install = continue_bar(
+        &parts,
+        &match &choices.alongside {
+            Some(_) => format!("Install on {disk_title}"),
+            None => format!("Erase {disk_title} and install"),
+        },
+    );
     install.remove_css_class("suggested-action");
     install.add_css_class("destructive-action");
     install.set_sensitive(shown.is_ok() && choices.disk.is_some());
@@ -1751,6 +1917,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
     let mut saved: Vec<(String, String)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let (nav, setup, disk) = (nav.clone(), setup.to_string(), choices.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default());
+    let kept = choices.kept.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         let secs = began.elapsed().as_secs();
         elapsed.set_label(&format!("{}:{:02}", secs / 60, secs % 60));
@@ -1806,7 +1973,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                     let _ = std::fs::remove_file(PLAN_FILE);
                     let touched = current >= 2;
                     let next = match outcome.take() {
-                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &warnings),
+                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &kept, &warnings),
                         Some(Outcome::Failed(message)) => {
                             failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &disk, touched))
                         }
@@ -1849,8 +2016,9 @@ fn last_lines(text: &str, n: usize) -> String {
 // Done, or failed
 // ---------------------------------------------------------------------------
 
-/// `warnings` are what the install carried on without, each saying what to do.
-fn done_page(setup: &str, warnings: &[String]) -> adw::NavigationPage {
+/// `kept` are the systems that stayed, and `warnings` what the install carried
+/// on without, each saying what to do.
+fn done_page(setup: &str, kept: &[String], warnings: &[String]) -> adw::NavigationPage {
     let restart = pill("Restart", true);
     restart.connect_clicked(|b| {
         b.set_sensitive(false);
@@ -1864,6 +2032,12 @@ fn done_page(setup: &str, warnings: &[String]) -> adw::NavigationPage {
         )))
         .build();
     let below = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    if !kept.is_empty() {
+        let checks = if kept.iter().any(|s| s == "Windows") { " Windows may check its drive the first time it starts. Let it finish." } else { "" };
+        let text = format!("To start {} instead, pick it from the menu that shows first.{checks}", kept.join(" or "));
+        let label = gtk::Label::builder().label(text).wrap(true).justify(gtk::Justification::Center).build();
+        below.append(&label);
+    }
     if !warnings.is_empty() {
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         list.add_css_class("boxed-list");

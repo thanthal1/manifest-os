@@ -1,2 +1,8 @@
 #!/bin/sh
+# Mounts nothing. With /tmp/dual-boot, what's asked for has Windows on it.
 echo "$(basename "$0") $*" >>/out/asked-for.txt
+if [ -e /tmp/dual-boot ]; then
+    case "$*" in
+        */dev/pretend0p2*) for dir; do :; done; mkdir -p "$dir/Windows/System32" ;;
+    esac
+fi

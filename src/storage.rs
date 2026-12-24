@@ -1,4 +1,6 @@
-//! The disk: erase it, partition, encrypt, format, mount.
+//! The disk: partition it, encrypt, format, mount. It's erased first, unless
+//! Manifest OS goes beside what's there ([`crate::alongside`]), which lays out
+//! the room it gets in the same way.
 //!
 //! What a person can choose is [`Storage`]. Two rules keep the number of
 //! layouts small:
@@ -22,6 +24,7 @@
 //! folder for a btrfs subvolume to mount as root; the next GRUB update would
 //! leave the system unable to boot. Bedrock's installer refuses the pair.
 
+use crate::alongside::{self, Alongside};
 use crate::events::step;
 use anyhow::{bail, Context, Result};
 use manifest::exec::Ctx;
@@ -38,6 +41,15 @@ pub enum Filesystem {
 }
 
 impl Filesystem {
+    /// As `mount` calls it.
+    fn fstype(self) -> &'static str {
+        match self {
+            Filesystem::Ext4 => "ext4",
+            Filesystem::Btrfs => "btrfs",
+            Filesystem::Xfs => "xfs",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Filesystem::Ext4 => "ext4",
@@ -197,6 +209,15 @@ fn partitions(s: &Storage, uefi: bool) -> Vec<Slot> {
     out
 }
 
+/// sfdisk's letter for what a partition is.
+fn sfdisk_type(role: Role) -> &'static str {
+    match role {
+        Role::Esp => "U",
+        Role::Swap => "S",
+        _ => "L",
+    }
+}
+
 /// sfdisk's script for a set of partitions: GPT on UEFI, MBR on BIOS with the
 /// boot flag on whichever partition GRUB starts from.
 fn sfdisk_script(parts: &[Slot], uefi: bool) -> String {
@@ -204,11 +225,7 @@ fn sfdisk_script(parts: &[Slot], uefi: bool) -> String {
     let mut out = format!("label: {}\n", if uefi { "gpt" } else { "dos" });
     for (role, size) in parts {
         let size = size.map(|m| format!("{m}MiB")).unwrap_or_default();
-        let kind = match role {
-            Role::Esp => "U",
-            Role::Swap => "S",
-            _ => "L",
-        };
+        let kind = sfdisk_type(*role);
         let flag = if !uefi && *role == starts { ",*" } else { "" };
         out.push_str(&format!(",{size},{kind}{flag}\n"));
     }
@@ -225,25 +242,34 @@ fn part_path(disk: &str, n: usize) -> String {
 /// The name the opened container goes by, here and on the installed system.
 const CRYPT_NAME: &str = "cryptroot";
 
-/// Erase `disk`, lay it out, and mount it at /mnt, ready for the base system.
-pub fn prepare(disk: &str, storage: &Storage, uefi: bool, ctx: &Ctx) -> Result<()> {
+/// Lay out `disk` and mount it at /mnt, ready for the base system: the whole
+/// disk, erased, or the room `beside` what's on it.
+pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: bool, ctx: &Ctx) -> Result<()> {
     release(disk, ctx);
 
-    step("Partitioning");
     let parts = partitions(storage, uefi);
-    let script = sfdisk_script(&parts, uefi);
-    ctx.shell(
-        &format!(
-            "set -e\n\
-             wipefs -af {disk} >/dev/null 2>&1 || true\n\
-             printf '{script}' | sfdisk --force --wipe always --wipe-partitions always {disk}\n\
-             partprobe {disk} >/dev/null 2>&1 || true\n\
-             udevadm settle >/dev/null 2>&1 || true"
-        ),
-        true,
-    )?;
-    let mut devices: Vec<(Role, String)> =
-        parts.iter().enumerate().map(|(i, (role, _))| (*role, part_path(disk, i + 1))).collect();
+    let made = match beside {
+        Some(beside) => {
+            let wanted: Vec<alongside::Wanted> = parts.iter().map(|(role, size)| (*size, sfdisk_type(*role))).collect();
+            alongside::make_partitions(disk, beside, &wanted, ctx)?
+        }
+        None => {
+            step("Partitioning");
+            let script = sfdisk_script(&parts, uefi);
+            ctx.shell(
+                &format!(
+                    "set -e\n\
+                     wipefs -af {disk} >/dev/null 2>&1 || true\n\
+                     printf '{script}' | sfdisk --force --wipe always --wipe-partitions always {disk}\n\
+                     partprobe {disk} >/dev/null 2>&1 || true\n\
+                     udevadm settle >/dev/null 2>&1 || true"
+                ),
+                true,
+            )?;
+            (1..=parts.len()).map(|n| part_path(disk, n)).collect()
+        }
+    };
+    let mut devices: Vec<(Role, String)> = parts.iter().map(|(role, _)| *role).zip(made).collect();
 
     let mut encrypted = None;
     if let Some(passphrase) = &storage.passphrase {
@@ -270,15 +296,18 @@ pub fn prepare(disk: &str, storage: &Storage, uefi: bool, ctx: &Ctx) -> Result<(
     step("Mounting");
     // Root first: the others go inside it. genfstab reads the options (and the
     // swap in use) back, so what's mounted here is what the system mounts.
+    // The type is given: `mount` guesses by reading the start of the partition,
+    // which just after formatting can still show what was there before.
+    let fstype = storage.filesystem.fstype();
     let options = if storage.filesystem == Filesystem::Btrfs { "compress=zstd:1" } else { "defaults" };
     for (role, dev) in devices.iter().filter(|(r, _)| *r == Role::Root).chain(devices.iter().filter(|(r, _)| *r != Role::Root)) {
         match role {
-            Role::Root => ctx.sudo("mount", &["-o", options, dev, "/mnt"])?,
-            Role::Home => ctx.sudo("mount", &["--mkdir", "-o", options, dev, "/mnt/home"])?,
+            Role::Root => ctx.sudo("mount", &["-t", fstype, "-o", options, dev, "/mnt"])?,
+            Role::Home => ctx.sudo("mount", &["--mkdir", "-t", fstype, "-o", options, dev, "/mnt/home"])?,
             // FAT has no owners. systemd-boot keeps its random seed here, so
             // only root may read it.
-            Role::Esp => ctx.sudo("mount", &["--mkdir", "-o", "umask=0077", dev, "/mnt/boot"])?,
-            Role::Boot => ctx.sudo("mount", &["--mkdir", dev, "/mnt/boot"])?,
+            Role::Esp => ctx.sudo("mount", &["--mkdir", "-t", "vfat", "-o", "umask=0077", dev, "/mnt/boot"])?,
+            Role::Boot => ctx.sudo("mount", &["--mkdir", "-t", "ext4", dev, "/mnt/boot"])?,
             Role::Swap => ctx.sudo("swapon", &[dev])?,
             Role::Crypt => {}
         }

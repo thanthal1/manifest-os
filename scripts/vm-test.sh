@@ -11,7 +11,7 @@
 #   5. print PASS or FAIL
 #
 #   scripts/vm-test.sh [--bios] [--no-build | --no-iso] [--manifest FILE] [--storage JSON]
-#                      [--engine DIR] [--fresh] [--keep]
+#                      [--beside windows|linux] [--engine DIR] [--fresh] [--keep]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
@@ -22,6 +22,9 @@
 #   --storage JSON  lay the disk out like this: the plan's `storage`
 #                   (docs/front-ends.md). A passphrase is typed at each boot:
 #                   --storage '{"passphrase":"unlock this disk","swap_gb":2}'
+#   --beside KIND   put another system on the disk first, and install beside it.
+#                   It must come through unharmed, and start from the boot
+#                   menu. (scripts/vm-test/disks.sh tests only the disk's part)
 #   --engine DIR    build with the engine in DIR instead of the pinned one, to
 #                   test an engine change before pushing it
 #   --fresh         download every package. Otherwise they come from
@@ -42,6 +45,7 @@ manifest="$here/manifest.json"
 keep=0
 storage='{}'
 engine=""
+beside=""
 cache="$repo/audit-results/pkg-cache"
 while (($#)); do
     case "$1" in
@@ -50,10 +54,11 @@ while (($#)); do
         --no-iso) iso=0 ;;
         --manifest) manifest="$(realpath "$2")"; shift ;;
         --storage) storage="$2"; shift ;;
+        --beside) beside="$2"; shift ;;
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -65,6 +70,14 @@ mkdir -p "$out/http"
 stored() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("" if v is None else v)' "$storage" "$1"; }
 passphrase="$(stored passphrase)" filesystem="$(stored filesystem)"
 printf '%s\n' "$storage" >"$out/http/storage.json"
+case "$beside" in
+    "") ;;
+    windows | linux)
+        [[ $firmware == uefi ]] || { echo "--beside needs UEFI" >&2; exit 2; }
+        echo "$beside" >"$out/http/beside"
+        cp "$here/neighbour.sh" "$out/http/" ;;
+    *) echo "--beside takes windows or linux" >&2; exit 2 ;;
+esac
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
 
@@ -247,6 +260,10 @@ done
 grep -q '^PASSWORD_LEFT=$' <<<"$log" || fail "the account's password is on the disk: $(grep '^PASSWORD_LEFT=' <<<"$log")"
 grep -q '^STAGE_LEFT=$' <<<"$log" || fail "the staged manifest was left behind: $(grep '^STAGE_LEFT=' <<<"$log")"
 ! grep -q '"event":"warning"' <<<"$events" || fail "the install warned: $(grep -m1 '"event":"warning"' <<<"$events")"
+if [[ -n $beside ]]; then
+    grep -q '^NEIGHBOUR unharmed=yes$' <<<"$log" || fail "the other system was harmed: $(grep '^NEIGHBOUR unharmed' <<<"$log" || echo "no report")"
+    echo "the $beside beside it: unharmed"
+fi
 echo "install: ok (events: 6 stages, then finished; bad manifests refused first; no password left)"
 # How long each stage took, from the events' timestamps.
 python3 -I -c '
@@ -298,6 +315,12 @@ grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard
 grep -q '^check not-theirs=0$' <<<"$report" || problems+=("files in the account's home belong to someone else")
 grep -q '^check homes=tester $' <<<"$report" || problems+=("/home has someone else's folder")
 grep -Eq '^check login-screen=(none|ok .*)$' <<<"$report" || problems+=("the login screen isn't installed")
+if [[ $beside == windows ]]; then
+    grep -q '^check boot-menu=.*Windows Boot Manager' <<<"$report" || problems+=("Windows isn't in the boot menu")
+    grep -q '^check hardware-clock=LOCAL$' <<<"$report" || problems+=("the clock doesn't keep local time beside Windows")
+else
+    ! grep -q '^check hardware-clock=LOCAL$' <<<"$report" || problems+=("the clock keeps local time without Windows")
+fi
 # The disk's layout.
 grep -q "^check root=${filesystem:-ext4} on " <<<"$report" || problems+=("root isn't ${filesystem:-ext4}")
 swap="$(sed -n 's/^check swap=//p' <<<"$report")"
@@ -336,6 +359,27 @@ if [[ $firmware == uefi ]]; then
     rm -f "$out/blank-vars.fd"
     ((up)) || fail "it doesn't boot without its firmware entry: no working fallback loader (see fallback.log)"
     echo "check fallback-boot=yes"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. The other system
+# ---------------------------------------------------------------------------
+if [[ $beside == windows ]]; then
+    step "Starting Windows's stand-in from the boot menu; serial log: $out/windows.log"
+    # Choose it for one start, as grub-reboot does, in GRUB's own settings.
+    esp="$(sfdisk --json "$out/disk.raw" | python3 -I -c '
+import json, sys
+t = json.load(sys.stdin)["partitiontable"]
+print([p["start"] for p in t["partitions"] if p["type"].startswith("C12A7328")][-1] * t["sectorsize"])')"
+    export MTOOLS_SKIP_CHECK=1
+    mcopy -n -i "$out/disk.raw@@$esp" ::/grub/grub.cfg "$out/grub.cfg"
+    entry="$(sed -n "s/^menuentry '\(Windows[^']*\)'.*/\1/p" "$out/grub.cfg" | head -n1)"
+    grub-editenv "$out/grubenv" create
+    grub-editenv "$out/grubenv" set "next_entry=$entry"
+    mcopy -o -i "$out/disk.raw@@$esp" "$out/grubenv" ::/grub/grubenv
+    run_vm 90 "$out/windows.log" -snapshot || true
+    grep -aq WINDOWS-STANDIN-STARTED "$out/windows.log" || fail "Windows doesn't start from the boot menu (see windows.log)"
+    echo "check windows-starts=yes"
 fi
 
 printf '\nPASS (%s): installed, booted, and came up as Bedrock Linux.\n  logs: %s\n' "$firmware" "$out"

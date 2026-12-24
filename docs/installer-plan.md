@@ -20,7 +20,7 @@ Three documents sit beside this one:
 | `manifest-os provision --plan --events` | Done. It installs from a plan and reports six fixed stages, with steps and timestamps. |
 | Engine `describe::summary`, `survey::questions`, `survey::check_answers`, `manifest describe` | Done. |
 | `manifest-gui` | Installs, from welcome to done: network, setup, questions, disk (with encryption, swap, a separate `/home` and a filesystem), account, review, progress. It opens on the live ISO's first console in `cage`. `scripts/gui-test.py` tests it (D11). |
-| Storage | Done, except RAID1 and installing alongside another system. |
+| Storage | Done, except RAID1. |
 | VM test (`scripts/vm-test.sh`) | Passes on UEFI and BIOS, and for each disk layout. An install takes about 90 seconds. `scripts/desktop-test.py` then tries an installed desktop. |
 | VM screenshots (`scripts/vm-screenshot.sh`) | Works. It boots the ISO, presses keys through QEMU's monitor and saves screenshots. |
 
@@ -97,9 +97,9 @@ Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
 | | |
 |---|---|
 | Shows | Every disk the system could be installed to, with its model, size and what's on it now: each partition's label and filesystem, and any operating system found ("Windows 11, 120 GB used"). The disk the live system booted from isn't listed. |
-| Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. `storage`: the layout (docs/front-ends.md). |
-| Now | Erases the whole disk. Under the disks, "Layout": encryption, a separate `/home`, a swap partition and the filesystem, all off by default. The layouts are described in `src/storage.rs`. |
-| Later (needed, step 8 below) | RAID1, and installing alongside an existing system. Each one is a plan field, a page option and a VM test, through Bedrock's conversion too. |
+| Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. `alongside`: where on it, if what's there stays. `storage`: the layout (docs/front-ends.md). |
+| Now | Erases the whole disk, or keeps what's on it ("What's on it now", shown when there's a system to keep: nothing is chosen until the person chooses). Under that, "Layout": encryption, a separate `/home`, a swap partition and the filesystem, all off by default. The layouts are described in `src/storage.rs`. |
+| Later (needed, step 8 below) | RAID1: a plan field, a page option and a VM test, through Bedrock's conversion too. |
 | Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
 
 The page says plainly what will be lost: "Everything on Samsung SSD 980 (1 TB)
@@ -552,11 +552,10 @@ Each of these gets its own section in this document when work on it starts.
    System Snapshots is in every setup with a desktop. If D6 picks option 2, timezone, locale and keyboard live
    here.
 2. **The rest of `main`'s drift, one row at a time:** printing,
-   autologin, network, os-prober. Each becomes an engine feature, then a field
+   autologin, network. Each becomes an engine feature, then a field
    the installer writes. The list is in HANDOFF.md under "Known drift".
-3. **The remaining disk features:** alongside an existing OS (shrinking a
-   partition) and RAID1. These are the OS's job. Each adds plan fields and an option on the disk page. `main` has
-   working code for all of them.
+3. **The remaining disk feature:** RAID1. It's the OS's job, and adds a plan
+   field and an option on the disk page. `main` has working code for it.
 4. **The TUI**, on the same contract: plan in, events out, describe for
    manifests. If D2 picks option 2 or 4, it shares the live-system code.
 5. **The rest of System Snapshots** (HANDOFF.md says what it lacks), **packaging,
@@ -611,10 +610,9 @@ Each step ends with the VM test passing and a commit.
    partition, a separate `/home`, and encryption, which puts LVM inside LUKS.
    btrfs uses systemd-boot and needs UEFI, because Bedrock and GRUB don't
    work together on it. `scripts/vm-test.sh --storage` tests a layout. Still
-   to do before a release: RAID1, and installing alongside an existing
-   system, last since it shrinks someone's partition. Port those from
-   `main`'s `installer.rs` (`setup_raid1`, `carve_alongside`,
-   `shrink_filesystem`), not its manifest work (`install_nvidia_driver`,
+   to do before a release: RAID1. Installing beside another system is done
+   (HANDOFF.md, "Beside another system"). Port RAID1 from `main`'s
+   `installer.rs` (`setup_raid1`), not its manifest work (`install_nvidia_driver`,
    `install_printing`, `configure_autologin`).
 9. **Bedrock's settings** (2.1). Done: the `bedrock` block.
 10. Part 4, in its order.

@@ -52,6 +52,13 @@ keep_packages() {
 
 # The target disk is the one scripts/vm-test.sh gave the serial manifest-target.
 disk="$(readlink -f /dev/disk/by-id/virtio-manifest-target 2>/dev/null || true)"
+# With --beside, another system is on it already.
+alongside=
+if beside="$(curl -fsS "$base/beside" 2>/dev/null)" && [[ -b $disk ]]; then
+    curl -fsS "$base/neighbour.sh" -o /tmp/neighbour.sh
+    bash /tmp/neighbour.sh make "$beside" "$disk"
+    alongside="\"alongside\": {\"shrink\": \"$disk$(cat /run/neighbour/big)\", \"gb\": 26},"
+fi
 rc=1
 if [[ ! -b $disk ]]; then
     echo "couldn't find the target disk (serial manifest-target)"
@@ -62,7 +69,7 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
     # progress events out. vm-test.sh checks the events it reads back here.
     install -m600 /dev/null /root/plan.json
     cat > /root/plan.json <<EOF
-{"disk": "$disk", "storage": $storage, "manifest": "/root/vm-test.json",
+{"disk": "$disk", $alongside "storage": $storage, "manifest": "/root/vm-test.json",
  "account": {"username": "tester", "password": "test1234", "full_name": "Test User"}, "hostname": "vmtest",
  "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF
@@ -72,7 +79,11 @@ EOF
     for bad in missing.json refused.json typo.json; do
         printf '{"disk": "%s", "manifest": "%s", "answers": {"wm": "swya"}}' "$disk" "$base/$bad" > /root/bad.json
         said="$(manifest-os provision --plan /root/bad.json --no-reboot 2>&1)" && refused=no || refused=yes
-        [[ -z "$(blkid -p "$disk")" ]] && blank=yes || blank=no
+        if [[ -n $alongside ]]; then
+            bash /tmp/neighbour.sh check "$disk" 2>&1 | grep -q 'unharmed=yes' && blank=yes || blank=no
+        else
+            [[ -z "$(blkid -p "$disk")" ]] && blank=yes || blank=no
+        fi
         echo "REFUSED $bad refused=$refused disk-untouched=$blank: $(tail -n1 <<<"$said")"
     done
     keeper=
@@ -102,4 +113,5 @@ echo "STAGE_LEFT=$(ls -d /run/manifest-os-stage /mnt/etc/manifest-install.json /
 echo "INSTALL_EXIT=$rc"
 sync
 umount -R /mnt 2>/dev/null || true
+[[ -z $alongside ]] || bash /tmp/neighbour.sh check "$disk"
 poweroff

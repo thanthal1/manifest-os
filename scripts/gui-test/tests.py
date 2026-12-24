@@ -234,6 +234,61 @@ def mistakes(gui):
     accepted()
 
 
+def pick(gui, title):
+    """Choose a row by what its title starts with."""
+    def row():
+        return next((n.get_name() for n in gui.all("list item") if n.get_name().startswith(title)), None)
+    gui.click("list item", gui.wait_for(f"a choice called “{title}”", row))
+
+
+def beside(gui):
+    """Windows stays, and Manifest OS goes in room made beside it."""
+    Path("/tmp/dual-boot").touch()
+    install_goes("ok")
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", "Every Question")
+    gui.page("Questions")
+    gui.fill("Nickname", "ada")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.disk("Pretend NVMe")
+    if gui.usable(gui.one("button", "Continue")):
+        raise Failed("Continue works before it's said what happens to Windows")
+    pick(gui, "Erase the whole disk")
+    gui.says("Everything on Pretend NVMe (512 GB) will be erased, including Windows.")
+    pick(gui, "Keep Windows")
+    gui.says("What's on the disk stays.")
+    gui.shot("keep")
+    # btrfs starts with systemd-boot, which can't list Windows.
+    gui.choose("Filesystem", 1)
+    gui.button("Continue")
+    gui.says("With btrfs, the boot menu can't list the other system.")
+    gui.choose("Filesystem", 0)
+    gui.fill("Size of Manifest OS, in GB", "120")
+    gui.expand("Swap partition")
+    gui.fill("Size of the swap partition, in GB", "8")
+    gui.shot("sizes")
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+    gui.says("Windows stays, and its drive gets 120 GB smaller. Manifest OS goes in that room.")
+    gui.says("A menu lets you choose between Manifest OS and Windows.")
+    gui.shot("review")
+    gui.button("Install on Pretend NVMe (512 GB)")
+    gui.page("Installed")
+    gui.shot("done")
+    got = plan()
+    same("where it goes", (got["disk"], got["alongside"]), ("/dev/pretend0", {"shrink": "/dev/pretend0p2", "gb": 120}))
+    same("the layout", got["storage"], {"filesystem": "ext4", "swap_gb": 8})
+    accepted()
+    log = Path("/out/dry-run.log").read_text()
+    for text in "would make /dev/pretend0p2 120 GB smaller", "the boot menu lists Windows too", "keeps local time":
+        if text not in log:
+            raise Failed(f"the dry run doesn't say “{text}”")
+
+
 def offline(gui):
     Path("/tmp/offline").touch()
     gui.button("Install Manifest OS")
@@ -426,7 +481,7 @@ def main(name):
         if name.startswith("setup:"):
             setup(gui, name.removeprefix("setup:"))
         else:
-            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk,
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside,
              "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")

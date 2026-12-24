@@ -144,9 +144,35 @@ the installer only writing the field into the staged manifest:
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
 | `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
 | `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
-| `enable_dual_boot` (os-prober) | a `boot` option |
+| `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
 
 When you touch one of these, move it into the engine instead of extending it here.
+
+### Beside another system
+
+The plan's `alongside` keeps what's on the disk (`src/alongside.rs`, whose
+header has the rules that keep it safe). Manifest OS goes into free space, or
+into room made by shrinking an NTFS, ext4 or btrfs partition, and gets an EFI
+partition of its own: Windows's is about 100 MB, too small for our kernels
+(`main` reused it). The other system's partitions are never written to, but the
+one that shrinks. UEFI and GPT only. Not with btrfs, whose systemd-boot can't
+start anything outside its own EFI partition.
+
+What a person can meet:
+
+- **Refused, with the reason:** Windows hibernated (which "Shut down" does too;
+  Restart doesn't), a drive marked for a check, BitLocker, XFS, encrypted or LVM
+  Linux, several-disk btrfs, too little room. For BitLocker: shrink the drive in
+  Windows's Disk Management, then use the free space.
+- **The clock:** beside Windows the installer sets the engine's
+  `system.hardware_clock` to `local`.
+- **A Windows on another disk** is listed in the boot menu as well. If it starts
+  from the disk that's to be erased, the disk page says so.
+
+Tests: `scripts/vm-test/disks.sh` (the disk's part, 40 seconds, no network) and
+`scripts/vm-test.sh --beside windows|linux` (a whole install). Windows there is
+its partition layout and filesystems, made with the free tools, with a stand-in
+for its boot loader. **A real Windows hasn't been tried yet.**
 
 ### Engine gaps found by the rewrite
 

@@ -64,6 +64,12 @@ function is also a command that prints JSON:
   `Disk::title()` and `human_size` give the names to show: "Samsung SSD 980
   (500 GB)". `provision` checks the plan's `disk` the same way
   (`check_install_disk`) before touching anything.
+- `room` lists where on a disk Manifest OS could go without erasing it (root
+  only, like `systems`): `[{"shrink":"/dev/nvme0n1p3","holds":"Windows","most_bytes":185000000000}]`.
+  `shrink` is the partition that would get smaller, or `null` for free space.
+  If there's nowhere, `no_room` says why in a sentence ("Windows isn't fully
+  shut down…"). On a disk with a system that could stay, don't choose between
+  keeping and erasing for the person.
 - The commands refuse to run where NetworkManager manages Wi-Fi, since iwd and
   NetworkManager would fight over the card. They're for the live ISO.
 
@@ -85,7 +91,8 @@ error, so a typo fails loudly instead of being ignored.
 
 | Field | Meaning |
 |---|---|
-| `disk` | The whole disk to **erase**. |
+| `disk` | The whole disk to install to. It's **erased**, unless `alongside` is there. |
+| `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
 | `storage` | How it's laid out. Left out, or `{}`, it's one ext4 filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
 | `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |
@@ -102,11 +109,12 @@ error, so a typo fails loudly instead of being ignored.
 | `swap_gb` | Add a swap partition of this size, inside the encryption if there is any. Compressed swap in memory isn't a disk choice: Manifest OS's base manifest turns it on (`system.zram`). |
 
 `Storage::problem(disk_bytes, uefi)` says what's wrong with a choice in a
-sentence, as `provision` will, and `Storage::summary()` describes it in a line
+sentence, and `InstallPlan::layout_problem(disk, uefi)` does for `alongside` and
+`storage` together, as `provision` will. `Storage::summary()` describes it in a line
 for a review page. The passphrase is only ever used to make and open the
 container: it's never written to the manifest, the log or the events.
 
-Everything in a plan except `disk` and `storage` ends up as fields in the manifest the engine
+Everything in a plan except `disk`, `alongside` and `storage` ends up as fields in the manifest the engine
 applies. That's the build philosophy: the installer owns the disk, and the
 manifest says what the system is.
 
