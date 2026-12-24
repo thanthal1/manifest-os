@@ -558,6 +558,7 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
                     alongside: None,
                     kept: Vec::new(),
                     disk_changed: Default::default(),
+                    secure_boot: false,
                     storage: Storage::default(),
                     account: None,
                     hostname: None,
@@ -604,6 +605,8 @@ struct Choices {
     disk_changed: Rc<Cell<bool>>,
     /// How it's laid out.
     storage: Storage,
+    /// Whether it should start with Secure Boot on.
+    secure_boot: bool,
     /// The person's account and the computer's name, once given.
     account: Option<manifest_os::plan::Account>,
     hostname: Option<String>,
@@ -991,6 +994,12 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
 
     let layout = Rc::new(LayoutRows::new(&choices.storage));
     body.append(&layout.group);
+    let secure = secure_boot_row(choices.secure_boot);
+    if manifest_os::installer::is_uefi() {
+        let group = adw::PreferencesGroup::builder().title("Starting the computer").build();
+        group.add(&secure);
+        body.append(&group);
+    }
 
     let parts = page_parts("Choose a disk", "disk", &body);
     let next = continue_bar(&parts, "Continue");
@@ -1029,6 +1038,7 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
             choices.kept = live::systems_kept(&picker.disks.borrow(), &disk.path, place.is_some());
             choices.alongside = place;
             choices.storage = storage;
+            choices.secure_boot = secure.is_active();
             match choices.plan().layout_problem(Some(&disk), manifest_os::installer::is_uefi()) {
                 Some(problem) => Err(problem),
                 None => {
@@ -1049,6 +1059,20 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
         }
     });
     parts.page
+}
+
+/// Whether to work with Secure Boot. If it's on now there's no choice: the
+/// computer wouldn't start the system otherwise.
+fn secure_boot_row(chosen: bool) -> adw::SwitchRow {
+    let on = manifest::secureboot::on();
+    let subtitle = if on {
+        "It's on, so Manifest OS is set up for it. The first start asks you to approve a key, with a code you'll get here"
+    } else {
+        "It's off now. Choose this to turn it on later. The first start asks you to approve a key, with a code you'll get here"
+    };
+    let row = adw::SwitchRow::builder().title("Work with Secure Boot").subtitle(subtitle).active(on || chosen).sensitive(!on).build();
+    row.set_subtitle_lines(0);
+    row
 }
 
 /// The choices about the disk's layout. Everything starts switched off: the
@@ -1582,6 +1606,8 @@ impl Choices {
             account: self.account.clone(),
             hostname: self.hostname.clone(),
             answers: self.answers.clone(),
+            // Off here isn't a no to a setup that asks for it.
+            secure_boot: self.secure_boot.then_some(true),
             mirror: None,
         }
     }
@@ -1663,6 +1689,9 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         }
         if !choices.kept.is_empty() {
             group.add(&info_row("Starting the computer", &format!("A menu lets you choose between Manifest OS and {}.", choices.kept.join(", "))));
+        }
+        if choices.secure_boot {
+            group.add(&info_row("Secure Boot", "The first start shows a blue screen that asks for a code. You'll get the code here when the install is done."));
         }
         body.append(&group);
     }
@@ -1927,6 +1956,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
     let mut tail = String::new();
     let mut saved: Vec<(String, String)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mut key_code: Option<String> = None;
     let (nav, setup, choices) = (nav.clone(), setup.to_string(), choices.clone());
     glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         let secs = began.elapsed().as_secs();
@@ -1961,6 +1991,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                         }
                     }
                     "warning" => warnings.push(e["message"].as_str().unwrap_or_default().to_string()),
+                    "secure_boot" => key_code = e["code"].as_str().map(str::to_string),
                     "log_saved" => {
                         let (path, place) = (e["path"].as_str().unwrap_or_default(), e["place"].as_str().unwrap_or_default());
                         saved.push((place.to_string(), path.to_string()));
@@ -1983,7 +2014,7 @@ fn installing_page(nav: &adw::NavigationView, setup: &str, choices: &Choices) ->
                     let _ = std::fs::remove_file(PLAN_FILE);
                     let touched = current >= 2;
                     let next = match outcome.take() {
-                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &choices.kept, &warnings),
+                        Some(Outcome::Finished) if code == Some(0) => done_page(&setup, &choices.kept, key_code.as_deref(), &warnings),
                         Some(Outcome::Failed(message)) => {
                             failed_page(&nav, &message, &last_lines(&tail, 40), &saved_with_disk(&saved, &choices, touched))
                         }
@@ -2033,9 +2064,10 @@ fn last_lines(text: &str, n: usize) -> String {
 // Done, or failed
 // ---------------------------------------------------------------------------
 
-/// `kept` are the systems that stayed, and `warnings` what the install carried
-/// on without, each saying what to do.
-fn done_page(setup: &str, kept: &[String], warnings: &[String]) -> adw::NavigationPage {
+/// `kept` are the systems that stayed, `code` what the first start asks for
+/// ([`manifest::secureboot`]), and `warnings` what the install carried on
+/// without, each saying what to do.
+fn done_page(setup: &str, kept: &[String], code: Option<&str>, warnings: &[String]) -> adw::NavigationPage {
     let restart = pill("Restart", true);
     restart.connect_clicked(|b| {
         b.set_sensitive(false);
@@ -2049,6 +2081,25 @@ fn done_page(setup: &str, kept: &[String], warnings: &[String]) -> adw::Navigati
         )))
         .build();
     let below = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    if let Some(code) = code {
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+        list.add_css_class("boxed-list");
+        // In two halves, which is easier to copy down. The screen takes only digits.
+        let (a, b) = code.split_at_checked(4).unwrap_or((code, ""));
+        let row = adw::ActionRow::builder()
+            .title("Write this code down")
+            .subtitle(
+                "For Secure Boot, a blue screen shows first. Choose “Enroll MOK”, then “Continue”, then “Yes”, and type the code \
+                 without the space. Nothing shows while you type. Then choose “Reboot”.",
+            )
+            .build();
+        let number = gtk::Label::builder().label(format!("{a} {b}")).selectable(true).build();
+        number.add_css_class("title-1");
+        number.add_css_class("numeric");
+        row.add_suffix(&number);
+        list.append(&row);
+        below.append(&list);
+    }
     if !kept.is_empty() {
         let checks = if kept.iter().any(|s| s == "Windows") { " Windows may check its drive the first time it starts. Let it finish." } else { "" };
         let text = format!("To start {} instead, pick it from the menu that shows first.{checks}", kept.join(" or "));

@@ -29,6 +29,9 @@ if [[ $EUID -ne 0 ]]; then
     echo "must run as root (mkarchiso needs it): sudo $0" >&2
     exit 1
 fi
+for tool in sbsign xorriso mcopy; do # for sign.sh, at the very end
+    command -v "$tool" &>/dev/null || { echo "error: $tool is needed to sign the ISO: pacman -S sbsigntools libisoburn mtools" >&2; exit 1; }
+done
 if ! command -v mkarchiso &>/dev/null; then
     echo "mkarchiso not found — install it: pacman -S archiso" >&2
     exit 1
@@ -268,6 +271,14 @@ rm -rf "$basedb"
 echo "carried: $(ls "$carried" | grep -vc '\.sig$') packages for the base system ($(du -sh "$carried" | cut -f1))"
 
 mkarchiso -v -C "$here/cache/pacman.conf" -w "$work" -o "$out" "$profile"
+
+# So that it starts with Secure Boot on. The key that signs it is the builder's
+# own, and stays with them.
+owner="$(stat -c %U "$repo")"
+keys="${MANIFEST_ISO_KEYS:-$(getent passwd "$owner" | cut -d: -f6)/.local/share/manifest-os/iso-key}"
+"$profile/airootfs/usr/local/bin/manifest" secure-boot fetch "$here/cache/shim"
+"$here/sign.sh" "$out/$(ls -t "$out" | grep -m1 '\.iso$')" "$here/cache/shim" "$keys"
+chown -R "$owner:" "$keys"
 
 # Fail loudly if the ISO's embedded binary isn't the one we just baked — the
 # only reliable guard against the stale-squashfs trap above.

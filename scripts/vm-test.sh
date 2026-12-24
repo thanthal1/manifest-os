@@ -11,7 +11,7 @@
 #   5. print PASS or FAIL
 #
 #   scripts/vm-test.sh [--bios] [--no-build | --no-iso] [--manifest FILE] [--storage JSON]
-#                      [--beside windows|linux] [--engine DIR] [--fresh] [--keep]
+#                      [--beside windows|linux] [--secure-boot] [--engine DIR] [--fresh] [--keep]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
@@ -25,6 +25,9 @@
 #   --beside KIND   put another system on the disk first, and install beside it.
 #                   It must come through unharmed, and start from the boot
 #                   menu. (scripts/vm-test/disks.sh tests only the disk's part)
+#   --secure-boot   install with Secure Boot off and the plan's `secure_boot`, then
+#                   turn it on: the key is approved on the blue screen, with the
+#                   code the installer gave, and everything after starts that way
 #   --engine DIR    build with the engine in DIR instead of the pinned one, to
 #                   test an engine change before pushing it
 #   --fresh         download every package. Otherwise they come from
@@ -47,6 +50,7 @@ keep=0
 storage='{}'
 engine=""
 beside=""
+secure=0
 cache="$repo/audit-results/pkg-cache"
 while (($#)); do
     case "$1" in
@@ -56,10 +60,11 @@ while (($#)); do
         --manifest) manifest="$(realpath "$2")"; shift ;;
         --storage) storage="$2"; shift ;;
         --beside) beside="$2"; shift ;;
+        --secure-boot) secure=1 ;;
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -79,6 +84,10 @@ case "$beside" in
         cp "$here/neighbour.sh" "$out/http/" ;;
     *) echo "--beside takes windows or linux" >&2; exit 2 ;;
 esac
+if ((secure)); then
+    [[ $firmware == uefi ]] || { echo "--secure-boot needs UEFI" >&2; exit 2; }
+    echo '"secure_boot": true,' >"$out/http/secure-boot"
+fi
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
 
@@ -134,8 +143,16 @@ if [[ $firmware == uefi ]]; then
     code=/usr/share/edk2/x64/OVMF_CODE.4m.fd
     vars=/usr/share/edk2/x64/OVMF_VARS.4m.fd
     [[ -f $code && -f $vars ]] || fail "UEFI firmware not found (install edk2-ovmf, or use --bios)"
+    machine=()
+    if ((secure)); then
+        ovmf="$("$here/secure-boot.sh" get)" || fail "couldn't get firmware with Secure Boot"
+        code="$ovmf/OVMF_CODE_4M.secboot.fd" vars="$out/factory-vars.fd"
+        "$here/secure-boot.sh" off "$ovmf/OVMF_VARS_4M.ms.fd" "$vars"
+        machine=(-machine "q35,smm=on" -global driver=cfi.pflash01,property=secure,value=on -global ICH9-LPC.disable_s3=1
+                 -monitor "unix:$out/monitor.sock,server=on,wait=off")
+    fi
     cp "$vars" "$out/vars.fd"
-    fw=(-drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd")
+    fw=("${machine[@]}" -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd")
 fi
 qemu=(qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none
       -nic user,model=virtio-net-pci "${fw[@]}"
@@ -324,6 +341,13 @@ print(f"  {end - ev[0]["at"]:7.0f} s  in all")
 step "Booting the installed system; serial log: $out/boot.log"
 # Reboots are allowed here: Bedrock may reboot while it finishes converting.
 # The check the test manifest installed powers the VM off when it's done.
+if ((secure)); then
+    code="$(sed -n 's/.*"event":"secure_boot","code":"\([0-9]*\)".*/\1/p' <<<"$events")"
+    [[ $code =~ ^[0-9]{8}$ ]] || fail "the installer gave no code for the blue screen"
+    "$here/secure-boot.sh" on "$out/vars.fd" "$out/vars.fd"
+    : >"$out/boot.log"
+    "$here/secure-boot.sh" approve "$out/monitor.sock" "$out/boot.log" "$code" &
+fi
 run_vm 1800 "$out/boot.log" || true
 
 # ---------------------------------------------------------------------------
@@ -369,6 +393,10 @@ if grep -q '^check desktop=yes' <<<"$report"; then
     grep -q '^check printing=enabled enabled 1 scheduler is running$' <<<"$report" || problems+=("printing isn't set up")
 else
     ! grep -q '^check printing=enabled' <<<"$report" || problems+=("printing is set up without a desktop")
+fi
+if ((secure)); then
+    grep -q '^check secure-boot=1 trusted$' <<<"$report" || problems+=("it didn't start with Secure Boot on, or its key isn't trusted")
+    ! grep -aq 'prohibited by secure boot policy' "$out/boot.log" || problems+=("GRUB wants something that isn't in its signed copy")
 fi
 # The disk's layout.
 grep -q "^check root=${filesystem:-ext4} on " <<<"$report" || problems+=("root isn't ${filesystem:-ext4}")
@@ -429,8 +457,20 @@ print([p["start"] for p in t["partitions"] if p["type"].startswith("C12A7328")][
     grub-editenv "$out/grubenv" create
     grub-editenv "$out/grubenv" set "next_entry=$entry"
     mcopy -o -i "$out/disk.raw@@$esp" "$out/grubenv" ::/grub/grubenv
-    run_vm 90 "$out/windows.log" -snapshot || true
-    grep -aq WINDOWS-STANDIN-STARTED "$out/windows.log" || fail "Windows doesn't start from the boot menu (see windows.log)"
+    started=WINDOWS-STANDIN-STARTED
+    if ((secure)); then
+        # The stand-in isn't signed by Microsoft, as Windows is. Shim is, so it
+        # stands in, and says so when it finds nothing to start there.
+        first="$(sfdisk --json "$out/disk.raw" | python3 -I -c '
+import json, sys
+t = json.load(sys.stdin)["partitiontable"]
+print([p["start"] for p in t["partitions"] if p["type"].startswith("C12A7328")][0] * t["sectorsize"])')"
+        mcopy -n -i "$out/disk.raw@@$esp" ::/EFI/ManifestOS/shimx64.efi "$out/signed-by-microsoft.efi"
+        mcopy -o -i "$out/disk.raw@@$first" "$out/signed-by-microsoft.efi" ::/EFI/Microsoft/Boot/bootmgfw.efi
+        started='Failed to open .*EFI.Microsoft.Boot'
+    fi
+    run_vm 60 "$out/windows.log" -snapshot || true
+    grep -aqi "$started" "$out/windows.log" || fail "Windows doesn't start from the boot menu (see windows.log)"
     echo "check windows-starts=yes"
 fi
 

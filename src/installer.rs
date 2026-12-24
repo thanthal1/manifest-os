@@ -77,6 +77,10 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         println!("\n✗ The install failed: {e:#}");
     }
     save_install_log(&plan.disk, ctx);
+    if result.is_err() && secure_boot_code(ctx).is_some() {
+        // The computer was asked to trust a key that's gone with this install.
+        let _ = ctx.shell("arch-chroot /mnt mokutil --revoke-import", true);
+    }
     if let (Some(before), Err(_)) = (before, &result) {
         crate::storage::release(&plan.disk, ctx);
         if let Err(e) = crate::alongside::undo(&plan.disk, &before, ctx) {
@@ -123,6 +127,9 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &C
     unstage_manifest(ctx);
     remove_bootstrap_user(ctx);
     applied?;
+    if let Some(code) = secure_boot_code(ctx) {
+        events::emit(&events::Event::SecureBoot { code: &code });
+    }
 
     // 5. Bedrock.
     stage(5);
@@ -467,6 +474,13 @@ fn install_engine(ctx: &Ctx) -> Result<()> {
     // The cache keeps it, so there's a version to go back to after an update.
     ctx.sudo("install", &["-Dm644", "-t", "/mnt/var/cache/pacman/pkg", &format!("{ENGINE_PACKAGE}/{package}")])?;
     ctx.sudo("arch-chroot", &["/mnt", "pacman", "-U", "--noconfirm", &format!("/var/cache/pacman/pkg/{package}")])
+}
+
+/// The code the engine has the person type at the next start, if the computer
+/// must be told to trust the new system's key.
+fn secure_boot_code(ctx: &Ctx) -> Option<String> {
+    let code = ctx.output(true, "cat", &[&format!("/mnt{}", manifest::secureboot::CODE)]).ok()?;
+    Some(code).filter(|c| !c.is_empty())
 }
 
 /// Run `manifest install` inside the new root as the installer account.

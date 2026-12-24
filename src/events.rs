@@ -42,6 +42,9 @@ pub enum Event<'a> {
     /// The install log was copied to `path`: onto the installed system
     /// (`target`), or a USB stick (`usb`).
     LogSaved { path: &'a str, place: &'a str },
+    /// At the next start the computer asks, on a blue screen, whether to trust
+    /// the new system's key, and for this code.
+    SecureBoot { code: &'a str },
     /// The install finished. `reboot` is true when the machine reboots next.
     Finished { reboot: bool },
     /// The install stopped. `message` is the error, as the log shows it.

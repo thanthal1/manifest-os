@@ -93,6 +93,7 @@ scripts/vm-test.sh --no-build   # reuse the last ISO
 scripts/vm-test.sh --no-iso     # the last ISO, with the programs built afresh
 scripts/vm-test.sh --bios       # legacy BIOS
 scripts/vm-test.sh --storage '{"passphrase":"unlock this disk","swap_gb":2}'
+scripts/vm-test.sh --secure-boot --beside windows   # with Secure Boot on, next to a stand-in for Windows
 scripts/vm-test.sh --engine ../manifest   # try an engine change before pushing it
 ```
 
@@ -137,7 +138,7 @@ have yet. It's part of every install with a desktop.
    the time zone, language and keyboard layout), the disk (the whole
    disk, erased, or beside the Windows or Linux on it, which stays; it names
    what will be lost) and its layout (encryption, a separate
-   `/home`, a swap partition, ext4, btrfs or XFS), the account (root is locked; the
+   `/home`, a swap partition, ext4, btrfs or XFS), Secure Boot, the account (root is locked; the
    account has sudo), and a review that shows the manifest as it will be
    installed. Then it runs `provision` and follows its progress events to
    a done or failed page. The install log is kept on the installed system

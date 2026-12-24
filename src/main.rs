@@ -242,6 +242,7 @@ fn run() -> Result<()> {
                             Some(p) => read_answers(&p)?,
                             None => Default::default(),
                         },
+                        secure_boot: None,
                         mirror: None,
                     }
                 }

@@ -98,7 +98,7 @@ Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
 |---|---|
 | Shows | Every disk the system could be installed to, with its model, size and what's on it now: each partition's label and filesystem, and any operating system found ("Windows 11, 120 GB used"). The disk the live system booted from isn't listed. |
 | Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. `alongside`: where on it, if what's there stays. `storage`: the layout (docs/front-ends.md). |
-| Now | Erases the whole disk, or keeps what's on it ("What's on it now", shown when there's a system to keep: nothing is chosen until the person chooses). Under that, "Layout": encryption, a separate `/home`, a swap partition and the filesystem, all off by default. The layouts are described in `src/storage.rs`. |
+| Now | Erases the whole disk, or keeps what's on it ("What's on it now", shown when there's a system to keep: nothing is chosen until the person chooses). Under that, "Layout": encryption, a separate `/home`, a swap partition and the filesystem, all off by default. The layouts are described in `src/storage.rs`. Under that, on UEFI, "Work with Secure Boot": fixed on when the computer has it on, off otherwise. |
 | Later (needed, step 8 below) | RAID1: a plan field, a page option and a VM test, through Bedrock's conversion too. |
 | Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
 
@@ -145,7 +145,8 @@ Decisions: D1 (how the GUI runs `provision`), D9 (cancelling).
 
 - **Done:** one sentence and a Restart button. `provision` runs with
   `--no-reboot`, and the GUI reboots when the button is pressed, so the
-  person reads the page first.
+  person reads the page first. With Secure Boot support it also shows the code
+  for the first start's blue screen (the `secure_boot` event).
 - **Failed:** the error from the `failed` event and the end of the log, a
   button to save the log, and a button to go back to the review page and try
   again. The disk may be half-written; the page says so.

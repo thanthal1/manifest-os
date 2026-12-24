@@ -96,6 +96,7 @@ error, so a typo fails loudly instead of being ignored.
 | `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
 | `storage` | How it's laid out. Left out, or `{}`, it's one ext4 filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
+| `secure_boot` | `true` sets the system up to start with Secure Boot on (the manifest's `boot.secure_boot`). Left out, it's done if Secure Boot is on now (`manifest::secureboot::on()`), and then whatever this says: the computer wouldn't start it otherwise. |
 | `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |
 | `hostname` | Overrides the manifest's `system.hostname`. |
 | `answers` | Answers to the manifest's survey questions, by question id. Values keep their JSON type: `true`, `8080`, `["a", "b"]`. This includes the questions every install asks (`system.timezone`, `system.locale`, `system.keyboard`), which `manifest describe` lists with the rest. |
@@ -162,6 +163,7 @@ events is how long a stage took.
 | `stage` | A stage begins. | `index` (from 1), `total`, `title`. |
 | `step` | A step begins inside the current stage. | `title`: the same text the log shows in brackets. |
 | `warning` | Something went wrong that the install carried on without, or the setup leaves something out that a person may expect, like networking. | `message`: what, and what the person can do about it. Show it when the install ends. |
+| `secure_boot` | The new system is signed with a key this computer doesn't know yet. Not sent otherwise. | `code`: what the person types at the next start, on a blue screen: “Enroll MOK”, “Continue”, “Yes”, the code, “Reboot”. **Show it when the install ends**, so it can be written down: without it the system doesn't start with Secure Boot on. |
 | `log_saved` | Near the end, once per copy of the install log. | `path`, and `place`: `target` (on the installed system, at that path) or `usb` (on a USB stick, at that path from its top). Show where the log went, especially after a failure. |
 | `finished` | Last, on success. | `reboot`: whether the machine reboots next. |
 | `failed` | Last, on failure. | `message`: the error, as the log shows it. |

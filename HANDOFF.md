@@ -132,6 +132,46 @@ These `installer.rs` steps run after `manifest install` and set up the installed
 system themselves. Each one should become something the manifest declares, with
 the installer only writing the field into the staged manifest:
 
+### Secure Boot
+
+The engine's `boot.secure_boot` (`src/secureboot.rs` there explains it): Debian's
+shim, signed by Microsoft, starts a boot loader and kernels signed with a key
+this computer makes with sbctl. The person approves the key once, on a blue
+screen at the first start, with a code. The installer writes the field from the
+plan's `secure_boot`, always sets it if Secure Boot is on, and shows the code when
+it's done.
+
+- **The ISO** is signed as well (`iso/sign.sh`), with the builder's own key in
+  `~/.local/share/manifest-os/iso-key`, made when it's missing. The first time it
+  starts with Secure Boot on it says “Verification failed”. Press Enter, then a
+  key, and choose “Enroll key from disk”, `MANIFESTOS`, `manifest-os.cer`,
+  “Continue”, “Yes”, “Reboot”. So a computer with Secure Boot on asks twice: once
+  for the stick, once for the installed system. A lost key only means approving
+  the next ISO again.
+- **The blue screen forgets the key after ten seconds** unless `mokutil
+  --timeout -1` was said first, and then the system doesn't start. The engine
+  does; anything else that queues a key must too.
+- **GRUB's generation (SBAT).** Shim, or an update of Windows, refuses a GRUB with
+  known holes by a number the GRUB itself carries. Arch's says 4, though its 2.16
+  has every fix up to 7, so the engine works the number out from the version
+  (`GRUB_GENERATIONS`). At the next one, check that the release has the fix before
+  adding a line. Arch hasn't been told yet.
+- **Shim is pinned** (`DEBS`). The one in use is signed by both Microsoft's 2011
+  and 2023 authorities, so older and newer computers take it. Check that when
+  updating it: the development laptop only knows 2011.
+- **A GRUB update isn't put in place by itself**: the signed copy stays until the
+  next `manifest sync`.
+- **Everything GRUB loads has to be inside its signed file** (`GRUB_MODULES`): a
+  module that's missing is an error line at every start.
+- **Turning it off:** in the firmware first, then in the manifest. The engine
+  refuses the other order, after which nothing would start.
+- **Kernels from other strata** are signed by a unit that watches `/boot`. It's
+  systemd's: with another init in charge, only pacman's hook is left.
+
+Test: `scripts/vm-test.sh --secure-boot [--beside windows]`, on firmware with
+Microsoft's certificates. It types the code on the real blue screen. **No real
+computer has tried it yet**, nor an NVIDIA card with it on.
+
 | Step | Should become |
 |---|---|
 | `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
@@ -187,8 +227,9 @@ The first try on a real computer, in order:
 1. Copy off what only that computer has. On the development laptop that's the
    package signing key (see [Updates](#updates)): without it no update can be
    signed.
-2. Secure Boot off in the firmware settings, before installing Windows. GRUB
-   isn't signed. Switched off later, Windows can ask for its BitLocker key.
+2. Secure Boot can be on or off (see [Secure Boot](#secure-boot)). Decide
+   before installing Windows: after a change, Windows can ask for its BitLocker
+   key.
 3. Install Windows. Either let it take the whole disk, or leave part of it
    unallocated: Manifest OS can use free space without touching Windows.
 4. In Windows, check that Device encryption (Settings, Privacy & security) is
@@ -868,13 +909,15 @@ URLs live? packages exist? add `-c` to validate compositor configs). Deeper:
 `bash scripts/audit-vms.sh` (full VM installs). Run on an Arch box / the
 `manifest-build` VM.
 
-**The ISO (needs Arch + root — can't build on Windows):**
+**The ISO (needs Arch + root — can't build on Windows — with `archiso` and
+`sbsigntools`):**
 `cargo build --release --features gui` then `sudo ./iso/build.sh`
 → `iso/out/manifestos-*.iso`. Built in the `manifest-build` VirtualBox VM;
 `build.sh` repairs the Windows-checkout hazards (see Gotchas).
 
-**Write to USB:** balenaEtcher or Rufus "DD Image mode" (isohybrid). Disable
-Secure Boot on the target.
+**Write to USB:** balenaEtcher or Rufus "DD Image mode" (isohybrid). With Secure
+Boot on, the first start asks to approve the ISO's key (see
+[Secure Boot](#secure-boot)).
 
 ## The VirtualBox test rig (how this is driven from Windows)
 

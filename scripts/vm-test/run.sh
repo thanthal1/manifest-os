@@ -66,6 +66,7 @@ mirror=
 if curl -fsSI "$base/mirror/core/os/x86_64/core.db" >/dev/null 2>&1; then
     mirror="\"mirror\": \"$base/mirror/\$repo/os/\$arch\","
 fi
+secure="$(curl -fsS "$base/secure-boot" 2>/dev/null)" || secure=
 rc=1
 if [[ ! -b $disk ]]; then
     echo "couldn't find the target disk (serial manifest-target)"
@@ -76,7 +77,7 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
     # progress events out. vm-test.sh checks the events it reads back here.
     install -m600 /dev/null /root/plan.json
     cat > /root/plan.json <<EOF
-{"disk": "$disk", $alongside $mirror "storage": $storage, "manifest": "/root/vm-test.json",
+{"disk": "$disk", $alongside $secure $mirror "storage": $storage, "manifest": "/root/vm-test.json",
  "account": {"username": "tester", "password": "test1234", "full_name": "Test User"}, "hostname": "vmtest",
  "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF

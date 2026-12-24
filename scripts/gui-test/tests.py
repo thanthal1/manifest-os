@@ -110,6 +110,7 @@ def everything(gui):
     gui.expand("Swap partition")
     gui.fill("Size of the swap partition, in GB", "16")
     gui.choose("Filesystem", 1)
+    gui.switch("Work with Secure Boot")
     gui.shot("disk")
     gui.button("Continue")
 
@@ -134,6 +135,7 @@ def everything(gui):
     gui.shot("installing")
     gui.page("Installed")
     gui.says("Bedrock kept its own settings")
+    gui.says("0123 4567")
     gui.shot("done")
 
     got = plan()
@@ -144,6 +146,7 @@ def everything(gui):
         "manifest": "/tmp/setups/every-question.json",
         "account": {"username": "ada", "password": PASSWORD, "full_name": "Ada Lovelace"},
         "hostname": "asked",
+        "secure_boot": True,
     })
     same("the answers", {k: v for k, v in answers.items() if not k.startswith("system.")}, {
         "nick": "ada", "shade": "blue", "volume": 75, "extras": ["music"], "gaming": True, "launcher": "lutris",

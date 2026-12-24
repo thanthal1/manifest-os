@@ -50,6 +50,10 @@ pub struct InstallPlan {
     /// for `boolean`, `number` and `multiselect` questions expect.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub answers: serde_json::Map<String, serde_json::Value>,
+    /// Set the system up to start with Secure Boot on. Left out, that's done if
+    /// it's on now. It always is then: the computer wouldn't start it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_boot: Option<bool>,
     /// A package mirror to try before the others, as pacman writes one
     /// (`http://mirror.lan/$repo/os/$arch`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +91,11 @@ impl InstallPlan {
     /// answers aren't written here: the engine fills them in. Returns what
     /// changed, as sentences.
     pub fn write_into(&self, doc: &mut Value, kept: &[String]) -> Result<Vec<String>> {
+        self.write_into_on(doc, kept, manifest::secureboot::on())
+    }
+
+    /// [`InstallPlan::write_into`], on a computer that checks signatures or not.
+    fn write_into_on(&self, doc: &mut Value, kept: &[String], secure_boot_on: bool) -> Result<Vec<String>> {
         let mut notes = Vec::new();
         let obj = doc.as_object_mut().context("the manifest is not a JSON object")?;
 
@@ -102,6 +111,18 @@ impl InstallPlan {
                 if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
                     notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
                 }
+            }
+        }
+
+        if secure_boot_on || self.secure_boot.is_some() {
+            let wanted = secure_boot_on || self.secure_boot == Some(true);
+            if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
+                if wanted || boot.contains_key("secure_boot") {
+                    boot.insert("secure_boot".into(), wanted.into());
+                }
+            }
+            if wanted {
+                notes.push("starts with Secure Boot on, once this computer is told to trust its key".to_string());
             }
         }
 
@@ -297,6 +318,7 @@ mod tests {
             account: Some(Account { username: "ada".into(), password: "pw".into(), full_name: Some("Ada L".into()) }),
             hostname: Some("box".into()),
             answers: serde_json::json!({"editor": "helix", "system.timezone": "UTC"}).as_object().unwrap().clone(),
+            secure_boot: None,
             mirror: None,
         };
         let m = plan.installed_manifest(raw, &[]).unwrap();
@@ -335,6 +357,32 @@ mod tests {
             assert_eq!(m["boot"]["loader"], "systemd-boot");
             assert!(!m.to_string().contains("horse"));
         }
+    }
+
+    #[test]
+    fn secure_boot_is_a_choice_unless_its_on() {
+        let written = |plan: &str, own: &str, on: bool| {
+            let plan: InstallPlan = serde_json::from_str(plan).unwrap();
+            let mut doc: Value = serde_json::from_str(own).unwrap();
+            plan.write_into_on(&mut doc, &[], on).unwrap();
+            manifest::manifest::Manifest::from_str(&doc.to_string()).unwrap().boot.unwrap().secure_boot
+        };
+        let (unsaid, yes, no) = (
+            r#"{"disk":"/dev/vda","manifest":"x"}"#,
+            r#"{"disk":"/dev/vda","manifest":"x","secure_boot":true}"#,
+            r#"{"disk":"/dev/vda","manifest":"x","secure_boot":false}"#,
+        );
+        let plain = r#"{"schema_version":"1.0.0"}"#;
+        let has = r#"{"schema_version":"1.0.0","boot":{"loader":"grub","secure_boot":true}}"#;
+        assert_eq!(written(unsaid, plain, false), None);
+        assert_eq!(written(yes, plain, false), Some(true));
+        assert_eq!(written(no, plain, false), None);
+        // The setup's own say, and the person's over it.
+        assert_eq!(written(unsaid, has, false), Some(true));
+        assert_eq!(written(no, has, false), Some(false));
+        // It wouldn't start otherwise.
+        assert_eq!(written(no, plain, true), Some(true));
+        assert_eq!(written(unsaid, plain, true), Some(true));
     }
 
     #[test]

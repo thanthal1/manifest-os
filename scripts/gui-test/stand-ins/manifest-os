@@ -40,4 +40,6 @@ for i, title in enumerate(titles, 1):
         sys.exit(1)
 if how == "warns":
     say("warning", message="Bedrock kept its own settings. Set them in /bedrock/etc/bedrock.conf")
+if json.load(open(f"/out/plan-{n}.json")).get("secure_boot"):
+    say("secure_boot", code="01234567")
 say("finished", reboot=False)

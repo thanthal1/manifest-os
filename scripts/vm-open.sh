@@ -39,6 +39,11 @@ if [[ -f $dir/vars.fd ]]; then
     fw=(-drive "if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd"
         -drive "if=pflash,format=raw,file=$dir/vars.fd")
 fi
+if [[ -f $dir/factory-vars.fd ]]; then # vm-test.sh --secure-boot
+    fw=(-machine "q35,smm=on" -global driver=cfi.pflash01,property=secure,value=on
+        -drive "if=pflash,format=raw,readonly=on,file=$("$repo/scripts/vm-test/secure-boot.sh" get)/OVMF_CODE_4M.secboot.fd"
+        -drive "if=pflash,format=raw,file=$dir/vars.fd")
+fi
 if ((window)); then
     screen=(-device virtio-vga-gl -display "gtk,gl=on,show-menubar=off" -device qemu-xhci -device usb-tablet
             -audiodev pipewire,id=snd -device intel-hda -device hda-duplex,audiodev=snd
