@@ -411,6 +411,9 @@ def snapshots(app):
     """System Snapshots: save one, look at going back, do it, and the versions."""
     app.says("Sway, 47 apps, with Alpine and Debian")
     app.says("2 changes since the last snapshot")
+    app.says("The last setup didn't finish")
+    app.says("Didn't finish, 20 December 2026, 09:30")
+    app.says("2 things left from an earlier setup")
     app.says("Saved automatically, 12 December 2026, 09:30")
     app.shot("snapshots")
     app.button("Save Snapshot…")
@@ -428,7 +431,7 @@ def snapshots(app):
     old = 'Go back to Before <the> & new "desktop", 3 December 2026, 09:30'
     app.button(old)
     for text in ("Go Back to “Before <the> & new \"desktop\"”?", "It needs the internet", "Comes back", "firefox",
-                 "Desktop: sway → gnome", "Stays, but is no longer part of the setup", "htop"):
+                 "Desktop: sway → gnome", "Is switched off", "Services: sshd", "Stays, but is no longer part of the setup", "htop"):
         app.says(text)
     app.shot("preview")
     app.button("Cancel")
@@ -440,6 +443,8 @@ def snapshots(app):
     app.shot("going-back")
     Path("/tmp/seen").touch()
     app.says("Went back to it, 23 December 2026, 12:00")
+    if "didn't finish" in app.everything_said():
+        raise Failed("it still says the setup didn't finish")
     same("asked for", asked()[1:], [["rollback", f"{3:040x}"]])
 
     app.click("page tab", "Updates")

@@ -38,11 +38,17 @@ struct Change {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+struct Left {
+    category: String,
+    detail: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 struct Entry {
     id: String,
     date: String,
     title: String,
-    /// `applied`, `saved`, `kept`, `returned` or `versions`.
+    /// `applied`, `saved`, `kept`, `returned`, `unfinished` or `versions`.
     kind: String,
 }
 
@@ -53,6 +59,12 @@ struct View {
     packages: usize,
     strata: Vec<String>,
     by_hand: Vec<Change>,
+    /// What an earlier setup left.
+    #[serde(default)]
+    left: Vec<Left>,
+    /// The newest setup is only partly applied.
+    #[serde(default)]
+    unfinished: bool,
     entries: Vec<Entry>,
     versions: Vec<Entry>,
     held: bool,
@@ -98,6 +110,7 @@ fn how(kind: &str) -> &'static str {
         "saved" => "Saved",
         "kept" => "Saved automatically",
         "returned" => "Went back to it",
+        "unfinished" => "Didn't finish",
         _ => "Set up",
     }
 }
@@ -168,15 +181,21 @@ fn versions_row(e: &Entry) -> (String, String) {
     }
 }
 
-/// What going back does, by group. An apply never uninstalls or switches off,
-/// so those say what really happens.
+/// What going back does, by group. An apply switches services off and takes
+/// away the right to administer the computer, and never uninstalls anything.
 fn consequences(changes: &[Change]) -> Vec<(&'static str, Vec<String>)> {
     let mut groups: Vec<(&'static str, Vec<String>)> =
-        vec![("Comes back", vec![]), ("Changes", vec![]), ("Stays, but is no longer part of the setup", vec![])];
+        vec![
+            ("Comes back", vec![]),
+            ("Changes", vec![]),
+            ("Is switched off", vec![]),
+            ("Stays, but is no longer part of the setup", vec![]),
+        ];
     for c in changes {
         let place = match c.kind.as_str() {
             "added" => 0,
-            "removed" => 2,
+            "removed" if ["Services", "User services", "Administrators"].contains(&c.category.as_str()) => 2,
+            "removed" => 3,
             _ => 1,
         };
         let text = if c.category == "Apps" { c.detail.clone() } else { format!("{}: {}", c.category, c.detail) };
@@ -322,6 +341,12 @@ impl App {
         save.connect_clicked(move |_| this.ask_name());
         row.add_suffix(&save);
         now.add(&row);
+        if view.unfinished {
+            now.add(&info_row(
+                "The last setup didn't finish",
+                "Only part of it is in place. Go back to the snapshot before it, or run “manifest sync” to try again.",
+            ));
+        }
         if view.by_hand.is_empty() {
             now.add(&info_row("No changes since the last snapshot", "Nothing would be lost by going back now."));
         } else {
@@ -334,6 +359,16 @@ impl App {
                 changed.add_row(&info_row(&title, subtitle));
             }
             now.add(&changed);
+        }
+        if !view.left.is_empty() {
+            let left = adw::ExpanderRow::builder()
+                .title(format!("{} left from an earlier setup", count(view.left.len(), "thing", "things")))
+                .subtitle("Still on this computer, but not part of your setup now.")
+                .build();
+            for l in &view.left {
+                left.add_row(&info_row(&l.detail, &l.category));
+            }
+            now.add(&left);
         }
         page.add(&now);
 
@@ -669,6 +704,7 @@ mod tests {
     fn going_back_never_claims_to_uninstall() {
         let got = consequences(&[
             change("removed", "Apps", "htop"),
+            change("removed", "Services", "sshd"),
             change("added", "Apps", "debian:cowsay"),
             change("changed", "Time zone", "Asia/Tokyo → Europe/Dublin"),
         ]);
@@ -677,6 +713,7 @@ mod tests {
             [
                 ("Comes back", vec!["debian:cowsay".to_string()]),
                 ("Changes", vec!["Time zone: Asia/Tokyo → Europe/Dublin".to_string()]),
+                ("Is switched off", vec!["Services: sshd".to_string()]),
                 ("Stays, but is no longer part of the setup", vec!["htop".to_string()]),
             ]
         );
@@ -699,6 +736,8 @@ mod tests {
             packages,
             strata: strata.iter().map(|s| s.to_string()).collect(),
             by_hand: vec![],
+            left: vec![],
+            unfinished: false,
             entries: vec![],
             versions: vec![],
             held: false,

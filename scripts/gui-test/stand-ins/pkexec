@@ -22,7 +22,9 @@ else:
         "name": "Sway Pro", "desktop": "sway", "packages": 47, "strata": ["alpine", "debian"], "held": False,
         "by_hand": [{"kind": "added", "category": "Apps", "detail": "debian:gimp"},
                     {"kind": "changed", "category": "Files", "detail": "/home/ada/.config/sway/config"}],
-        "entries": [entry(20, "applied", "Sway Pro"), entry(12, "kept", "Changes made by hand, before applying a manifest"),
+        "left": [{"category": "Users", "detail": "guest"}, {"category": "Files", "detail": "/etc/old.conf"}],
+        "unfinished": True,
+        "entries": [entry(20, "unfinished", "Sway Pro"), entry(12, "kept", "Changes made by hand, before applying a manifest"),
                     entry(3, "saved", "Before <the> & new \"desktop\"")],
         "versions": [entry(n, "versions", f"{n} upgraded — linux 7.3.{n - 1}→7.3.{n}") for n in range(20, 0, -1)],
     }
@@ -33,6 +35,7 @@ if args[0] == "__view":
     if len(args) > 1:
         json.dump({"downloads": True, "changes": [
             {"kind": "added", "category": "Apps", "detail": "firefox"}, {"kind": "removed", "category": "Apps", "detail": "htop"},
+            {"kind": "removed", "category": "Services", "detail": "sshd"},
             {"kind": "changed", "category": "Desktop", "detail": "sway → gnome"}]}, sys.stdout)
     else:
         json.dump(state, sys.stdout)
@@ -57,6 +60,7 @@ if args[0] in ("snapshot", "rollback"):
     kind, title = ("saved", args[-1] if len(args) > 1 else "Snapshot") if args[0] == "snapshot" else ("returned", "an older one")
     state["entries"].insert(0, {"id": "f" * 40, "date": "2026-12-23T12:00:00+00:00", "title": title, "kind": kind})
     state["by_hand"] = []
+    state["unfinished"] = state["unfinished"] and args[0] == "snapshot"
 elif args[0] == "pin-versions":
     state["held"] = args[1] == "on"
 json.dump(state, open(STATE, "w"))

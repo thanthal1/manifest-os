@@ -11,7 +11,7 @@ arch=('x86_64')
 url="https://github.com/thanthal1/manifest-os"
 license=('MIT')
 # The engine from r281 on: what the app asks it for, and the policy that lets it.
-depends=('manifest>=0.1.0.r281' 'gtk4' 'libadwaita' 'polkit' 'hicolor-icon-theme')
+depends=('manifest>=0.1.0.r303' 'gtk4' 'libadwaita' 'polkit' 'hicolor-icon-theme')
 # The app it replaces.
 conflicts=('manifest-os-gui<0.2')
 options=('!debug' '!strip')

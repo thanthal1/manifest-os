@@ -84,6 +84,16 @@ manifest until it's saved: `manifest diff` shows it, `manifest snapshot` writes 
 into the manifest, and the engine does that by itself before anything that would
 overwrite it.
 
+What leaves the manifest leaves the system too, where it gives access or runs by
+itself: `sudo`, services, printing, `zram`, boot settings. Apps, accounts and files
+stay, and `manifest diff` lists them. The rules are in the engine's
+`src/leftovers.rs`. An apply is in the history from when it begins, as `unfinished`
+until it's done, so one that fails is known and can be undone.
+
+A new field in the manifest has to be classified in the engine's `diff::needs`
+(config only, system, or something to install), or it doesn't compile. That's what
+decides how much a rollback does.
+
 ### System Snapshots
 
 `manifest-snapshots` is a window on that history, and keeps nothing itself. A
@@ -91,8 +101,9 @@ snapshot is an entry in it. The app runs `pkexec manifest …` and shows what th
 says; the engine's polkit policy lets whoever is at the computer look without a
 password, and asks for one to change anything.
 
-- **Snapshots:** what was changed by hand, saving it under a name, and going back
-  to an earlier setup after seeing what that changes.
+- **Snapshots:** what was changed by hand, what's left from an earlier setup,
+  whether the last one finished, saving it all under a name, and going back to an
+  earlier setup after seeing what that changes.
 - **Updates:** holding every package at its version, and going back to the
   versions from before an update.
 
