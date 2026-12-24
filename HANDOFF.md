@@ -161,8 +161,10 @@ it's done.
   updating it: the development laptop only knows 2011.
 - **A GRUB update isn't put in place by itself**: the signed copy stays until the
   next `manifest sync`.
-- **Everything GRUB loads has to be inside its signed file** (`GRUB_MODULES`): a
-  module that's missing is an error line at every start.
+- **Everything GRUB loads has to be inside its signed file**: modules
+  (`GRUB_MODULES`) and the font, which it only takes from the file's own
+  `fonts` folder. One that's missing is an error line at every start, and the VM
+  test fails on it.
 - **Turning it off:** in the firmware first, then in the manifest. The engine
   refuses the other order, after which nothing would start.
 - **Kernels from other strata** are signed by a unit that watches `/boot`. It's
