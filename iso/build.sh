@@ -2,7 +2,7 @@
 # Build the Manifest OS ISO. Must run on an Arch host as root, with the
 # `archiso` package installed (provides mkarchiso). Typically run in the VM.
 #
-#   sudo ./iso/build.sh
+#   sudo ./iso/build.sh        # compiles the programs first
 #
 # Output: ./iso/out/manifestos-*.iso
 set -euo pipefail
@@ -60,6 +60,19 @@ if (( ${#iso_label} > 11 )); then
     exit 1
 fi
 echo "iso_label: $iso_label (${#iso_label}/11 chars — survives a FAT32 extraction)"
+
+# Compile first, or the ISO gets whatever was compiled last, and nothing shows it.
+# As the person who ran sudo, whose files these are. BUILT=1 says it's been done
+# (scripts/vm-test.sh, which may use another engine).
+if [[ -z ${BUILT:-} ]]; then
+    if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+        echo "compiling the programs"
+        (cd "$repo" && sudo -u "$SUDO_USER" -H env CARGO_TARGET_DIR="$target" \
+            cargo build --release --locked --features gui -p manifest-os -p manifest)
+    else
+        echo "WARNING: not run through sudo, so nothing is compiled: these programs may be old" >&2
+    fi
+fi
 
 # Bake the freshly-built binaries into the live filesystem: the `manifest`
 # engine and

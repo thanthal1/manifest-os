@@ -33,12 +33,11 @@ checkout of [`manifest`](https://github.com/thanthal1/manifest) — by default a
 sibling clone (`../manifest`), or wherever `MANIFEST_SRC` points.
 
 ```bash
-cargo build --release --features gui -p manifest-os -p manifest   # CLIs + the GTK installer
-sudo ./iso/build.sh                                # mkarchiso -> iso/out/manifestos-*.iso
+sudo ./iso/build.sh        # compiles, then mkarchiso -> iso/out/manifestos-*.iso
 ```
 
-`-p manifest` builds the engine's own binary, which the installer copies into
-every new system. `mkarchiso` needs Arch + root + the `archiso` package. Build it
+It compiles the installer and the engine as you, not as root. The engine's own
+program goes into every new system. `mkarchiso` needs Arch + root + the `archiso` package. Build it
 in the `manifest-build` VM, then boot the resulting ISO. `build.sh` also repairs
 the Windows-checkout hazards (mangled systemd symlinks, CRLF) — see HANDOFF's
 Gotchas.

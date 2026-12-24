@@ -117,7 +117,7 @@ if ((build)); then
     fi
     if ((iso)); then
         step "Building the ISO"
-        sudo QUICK_ISO=1 "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
+        sudo QUICK_ISO=1 BUILT=1 "$repo/iso/build.sh" 2>&1 | tee "$out/iso-build.log"
     else
         cp "$repo"/target/debug/{manifest,manifest-os} "$out/http/" # run.sh takes them
         # Its version is the commit's that it was built from: the pinned one.
