@@ -219,6 +219,14 @@ rm -rf "$work"
 # then fails the whole build. Use Arch's own ranked list (top 10 by its mirror
 # status), with the host's mirrors after them as a fallback.
 mkdir -p "$here/cache/pkg"
+# What the VM tests have downloaded needn't be fetched again. Those files are
+# Arch's own (scripts/cache-packages.py compares checksums), and pacman checks
+# each one's signature. The rebuilds for newer CPUs aren't Arch's.
+kept="$here/../audit-results/pkg-cache"
+if [[ -d $kept ]]; then
+    find "$kept" -maxdepth 1 -name '*.pkg.tar.zst*' ! -name '.*' ! -name '*.part' ! -name '*_v[34].pkg*' \
+        -exec cp -n --reflink=auto -t "$here/cache/pkg" {} +
+fi
 mirrorlist="$here/cache/mirrorlist"
 {
     curl -fsS --retry 3 --max-time 30 \
