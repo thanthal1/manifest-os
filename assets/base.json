@@ -9,7 +9,8 @@
     "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"128\" viewBox=\"0 0 128 128\"><g fill=\"none\" stroke=\"currentColor\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M50 16 c-14 0 -17 11 -17 26 c0 14 -3 19 -14 22 c11 3 14 8 14 22 c0 15 3 26 17 26\"/><path d=\"M78 16 c14 0 17 11 17 26 c0 14 3 19 14 22 c-11 3 -14 8 -14 22 c0 15 -3 26 -17 26\"/></g></svg>"
   },
   "system": {
-    "zram": true
+    "zram": true,
+    "nvidia": "auto"
   },
   "services": {
     "system": ["systemd-timesyncd", "fstrim.timer"]

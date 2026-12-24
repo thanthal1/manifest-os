@@ -111,6 +111,21 @@ Not ported from `main`'s app, each for a reason:
 | Designer (the node-graph config editor) | It writes config files by hand, beside the manifest. It should write `snippets`. |
 | Update now | The AUR can't be built as root, which is what the app's commands run as. `manifest update` in a terminal works. |
 
+### NVIDIA
+
+`"system": { "nvidia": "auto" }` in `assets/base.json`, and nothing else here: the
+engine reads the card and picks the driver (its README, "NVIDIA cards"). `main`
+asked with a switch and always installed one driver, which cards before the GTX 16
+can't use. Someone who wants nouveau says so in their setup.
+
+**Not tried on a real card.** None of the test computers has one. In the VM a setup
+pins the fact (`"detect": { "nvidia_driver": "open" }`): the packages, the module
+fitting the kernel, changing drivers and falling back to nouveau are tested, a
+picture on a screen isn't. The 580 branch's packages were looked up, not installed.
+
+Left out for now: the power setting that lets a Turing laptop's card switch off
+(`NVreg_DynamicPowerManagement`), which needs such a laptop to try.
+
 ### Known drift: installer steps that should be manifest fields
 
 These `installer.rs` steps run after `manifest install` and set up the installed
@@ -120,7 +135,8 @@ the installer only writing the field into the staged manifest:
 | Step | Should become |
 |---|---|
 | `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
-| `install_nvidia_driver`, `install_printing` | `packages` + `services`, or a `detect`/`conditional` rule for NVIDIA |
+| `install_nvidia_driver` | Done on `bedrock`: the engine's `system.nvidia`. The base manifest says `"auto"`, so a setup with a desktop gets the driver its card takes. See [NVIDIA](#nvidia). |
+| `install_printing` | `packages` + `services` |
 | `configure_autologin` | a `login` field |
 | `run_post_install_script` | `post_install` |
 | `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
