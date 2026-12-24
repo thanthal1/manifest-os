@@ -455,9 +455,15 @@ def snapshots(app):
     app.switch("Hold current versions")
     app.button("Go back to the versions of 19 December 2026, 09:30")
     app.says("Apps installed since then stay.")
+    Path("/tmp/engine").write_text("pinned")
     app.button("Go Back")
     app.wait_for("the versions to be asked for", lambda: len(asked()) == 4)
     same("asked for", asked()[2:], [["pin-versions", "on"], ["restore-versions", f"{19:040x}"]])
+    app.says("Arch's packages are those of 19 December 2026")
+    app.says("Always the newest: firefox.")
+    if "Hold current versions" in app.everything_said():
+        raise Failed("versions can be held on a system that's kept at a day")
+    app.shot("pinned")
 
 
 def snapshots_wrong(app):

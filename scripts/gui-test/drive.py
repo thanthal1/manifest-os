@@ -206,7 +206,7 @@ class Program:
 
     def everything_said(self):
         """All the text on the page, scrolled out of view or not."""
-        return "\n".join(n.get_name() for n in self.all("label"))
+        return self.wait_for("the text on the page", lambda: "\n".join(n.get_name() for n in self.all("label")))
 
     def page(self, title):
         self.wait_for(f"the page “{title}”", lambda: self.all("grouping", title))

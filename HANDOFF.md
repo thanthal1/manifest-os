@@ -305,11 +305,25 @@ made on 2026-12-23 and replaces `main`'s, which signs nothing here. The private
 half is never in a repository. If it's lost, installed systems need the new
 public key in their manifest before they can update the engine again.
 
+### Packages of one day
+
+A manifest with `repos.snapshot` gets Arch's packages as they were that day, and
+`repos.rolling` names the ones that stay at their newest. It's all in the engine
+(`src/snapshot.rs`, `src/beside.rs`, and "Packages of one day" in its README). What
+the OS does with it: pacstrap installs the base from the same day, through
+`manifest::snapshot::conf_for`, and System Snapshots shows the day in place of
+“Hold current versions”. The installer doesn't offer it yet, so for now it's a
+line in the manifest that's installed.
+
+Tested in a VM: a fresh install, to a later day and back, a rolling package that
+needs newer libraries, CachyOS's kernel of that day, and back to the newest.
+
 ### Found in Bedrock Linux, not sent upstream yet
 
 | In 0.7.31 | What the engine does meanwhile |
 |---|---|
 | `brl remove --disable` is documented but refused: the option list in `brl-remove` leaves it out. `-d` works. | Uses `-d`. |
+| `/etc` sometimes fails while something else changes it: `close` says "bad file descriptor", and a read can get an I/O error. In `src/etcfs/etcfs.c`, `m_opendir` closes the same descriptor twice (`close(fd); closedir(d);`), and the second takes one that another thread just opened. systemd aborts on such a `close`, which freezes the computer until it's switched off (seen once, during `systemctl daemon-reload`). | Nothing yet. The fix is to leave out the `close(fd)`; `master` has the same line. |
 | `brl fetch` checks checksums against an index it never verifies, and Debian's comes over HTTP. | Builds what it can itself, with signatures checked, and warns before a fetch. |
 
 ## Repo layout

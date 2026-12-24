@@ -68,6 +68,12 @@ struct View {
     entries: Vec<Entry>,
     versions: Vec<Entry>,
     held: bool,
+    /// The day the setup keeps Arch's packages at.
+    #[serde(default)]
+    snapshot: Option<String>,
+    /// The packages that stay at their newest all the same.
+    #[serde(default)]
+    rolling: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -102,6 +108,13 @@ fn when(date: &str) -> String {
     glib::DateTime::from_iso8601(date, None)
         .and_then(|d| d.to_local())
         .and_then(|d| d.format("%-d %B %Y, %H:%M"))
+        .map_or_else(|_| date.to_string(), String::from)
+}
+
+/// "22 December 2026", of a day alone.
+fn day_of(date: &str) -> String {
+    glib::DateTime::from_iso8601(&format!("{date}T12:00:00"), Some(&glib::TimeZone::utc()))
+        .and_then(|d| d.format("%-d %B %Y"))
         .map_or_else(|_| date.to_string(), String::from)
 }
 
@@ -426,7 +439,16 @@ impl App {
                 }
             });
         });
-        hold.add(&row);
+        match &view.snapshot {
+            Some(day) => {
+                let mut about = "Your setup keeps them at that day. They update when it has a later one.".to_string();
+                if !view.rolling.is_empty() {
+                    about.push_str(&format!(" Always the newest: {}.", view.rolling.join(", ")));
+                }
+                hold.add(&info_row(&format!("Arch's packages are those of {}", day_of(day)), &about));
+            }
+            None => hold.add(&row),
+        }
         page.add(&hold);
 
         let list = adw::PreferencesGroup::builder()
@@ -741,6 +763,8 @@ mod tests {
             entries: vec![],
             versions: vec![],
             held: false,
+            snapshot: None,
+            rolling: vec![],
         };
         assert_eq!(summary(&view(Some("sway"), 47, &["alpine", "debian", "void"])), "Sway, 47 apps, with Alpine, Debian and Void");
         assert_eq!(summary(&view(None, 1, &["debian"])), "1 app, with Debian");

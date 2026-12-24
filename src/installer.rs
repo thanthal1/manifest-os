@@ -115,7 +115,7 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &C
 
     // 3. The base.
     stage(3);
-    pacstrap(&crate::storage::packages(&plan.storage), ctx)?;
+    pacstrap(&crate::storage::packages(&plan.storage), loaded.repos.snapshot.as_deref(), ctx)?;
     ctx.shell("genfstab -U /mnt >> /mnt/etc/fstab", true)?;
 
     // 4. The manifest.
@@ -353,22 +353,29 @@ pub const BASE_PACKAGES: [&str; 7] = ["base", "linux", "linux-firmware", "mkinit
 /// file from here only when it's exactly the version it wants.
 pub const ISO_PACKAGE_CACHE: &str = "/usr/share/manifest-os/pkg";
 
-fn pacstrap(disk_tools: &[&str], ctx: &Ctx) -> Result<()> {
+/// Install [`BASE_PACKAGES`] and the disk tools. If the manifest has a `day` for
+/// its packages, these are of that day too: the engine would replace the newest
+/// with them right after.
+fn pacstrap(disk_tools: &[&str], day: Option<&str>, ctx: &Ctx) -> Result<()> {
     step("Installing the base system (pacstrap)");
     let mut args = vec!["-K"];
     let conf = "/tmp/manifest-os-pacstrap.conf";
     let carried = std::fs::read_dir(ISO_PACKAGE_CACHE)
         .map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".pkg.tar.zst")).count())
         .unwrap_or(0);
-    if carried > 0 && !ctx.dry_run {
+    if (carried > 0 || day.is_some()) && !ctx.dry_run {
         let live = std::fs::read_to_string("/etc/pacman.conf").context("reading /etc/pacman.conf")?;
-        std::fs::write(conf, with_cache_dirs(&live, &["/mnt/var/cache/pacman/pkg/", &format!("{ISO_PACKAGE_CACHE}/")]))
-            .with_context(|| format!("writing {conf}"))?;
-        ctx.sudo("mkdir", &["-p", "/mnt/var/cache/pacman/pkg"])?;
-        println!("  · {carried} packages come from this ISO; anything newer downloads");
-        // `-c` keeps pacstrap from replacing that CacheDir list with the new
-        // root's cache alone.
-        args.extend(["-c", "-C", conf]);
+        let mut text = manifest::snapshot::conf_for(&live, day, Path::new("/tmp"))?;
+        if carried > 0 {
+            text = with_cache_dirs(&text, &["/mnt/var/cache/pacman/pkg/", &format!("{ISO_PACKAGE_CACHE}/")]);
+            ctx.sudo("mkdir", &["-p", "/mnt/var/cache/pacman/pkg"])?;
+            println!("  · {carried} packages come from this ISO; other versions download");
+            // Keeps pacstrap from replacing that CacheDir list with the new
+            // root's cache alone.
+            args.push("-c");
+        }
+        std::fs::write(conf, text).with_context(|| format!("writing {conf}"))?;
+        args.extend(["-C", conf]);
     }
     args.push("/mnt");
     args.extend(BASE_PACKAGES);

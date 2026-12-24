@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Stands in for `pkexec /usr/bin/manifest …`, which System Snapshots runs, with
-a made-up history. /tmp/engine says how it goes: `ok`, `unreadable`, `closed`
+a made-up history. /tmp/engine says how it goes: `ok`, `pinned`, `unreadable`, `closed`
 (the password dialog) or `breaks`. What was asked for goes to /out/asked.jsonl."""
 import json
 import os
@@ -38,7 +38,8 @@ if args[0] == "__view":
             {"kind": "removed", "category": "Services", "detail": "sshd"},
             {"kind": "changed", "category": "Desktop", "detail": "sway → gnome"}]}, sys.stdout)
     else:
-        json.dump(state, sys.stdout)
+        pinned = {"snapshot": "2026-12-19", "rolling": ["firefox"]} if how == "pinned" else {}
+        json.dump({**state, **pinned}, sys.stdout)
     sys.exit()
 
 with open("/out/asked.jsonl", "a") as f:
