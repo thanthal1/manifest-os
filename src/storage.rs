@@ -31,6 +31,7 @@
 use crate::alongside::{self, Alongside};
 use crate::events::step;
 use anyhow::{bail, Context, Result};
+use manifest::disk::Disk;
 use manifest::exec::Ctx;
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +69,7 @@ impl Filesystem {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Storage {
-    /// Left out, it's [`Storage::suggested_filesystem`].
+    /// Left out, it's [`Storage::fitting_filesystem`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystem: Option<Filesystem>,
     /// Encrypt everything but `/boot` with this passphrase, typed at each
@@ -82,6 +83,10 @@ pub struct Storage {
     /// business (`system.zram`), and is used first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swap_gb: Option<u32>,
+    /// Someone went through all of this, so what the setup would like of a disk
+    /// (the manifest's `disk`) no longer counts, and nothing is filled in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
 }
 
 /// The least the system needs, and what's worth giving a `/home`.
@@ -123,6 +128,27 @@ impl Storage {
     /// another system (`kept`), so those get ext4 and GRUB.
     pub fn suggested_filesystem(uefi: bool, kept: bool) -> Filesystem {
         if uefi && !kept { Filesystem::Btrfs } else { Filesystem::Ext4 }
+    }
+
+    /// What to use when the person doesn't say: what the setup asks for, if it can
+    /// start on this computer, or else what suits it.
+    pub fn fitting_filesystem(uefi: bool, kept: bool, wants: &Disk) -> Filesystem {
+        match wants.filesystem.as_deref() {
+            Some("ext4") => Filesystem::Ext4,
+            Some("xfs") => Filesystem::Xfs,
+            _ => Storage::suggested_filesystem(uefi, kept),
+        }
+    }
+
+    /// These choices as the manifest's `disk`: what the system is on, for its own
+    /// manifest to say. The passphrase stays out of it.
+    pub fn as_disk(&self) -> Disk {
+        Disk {
+            filesystem: Some(self.kind().fstype().into()),
+            encrypted: Some(self.passphrase.is_some()),
+            separate_home: Some(self.root_gb.is_some()),
+            swap_gb: Some(self.swap_gb.unwrap_or(0)),
+        }
     }
 
     /// What's wrong with these choices for a disk this big, if anything, as a

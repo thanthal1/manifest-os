@@ -17,6 +17,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use manifest_os::alongside::{self, Alongside, Room};
 use manifest_os::live;
+use manifest::disk::Disk;
 use manifest_os::storage::{self, Filesystem, Storage};
 use manifest_os::ui::{background, info_row, toast};
 use std::path::{Path, PathBuf};
@@ -992,7 +993,13 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
     warning.add_css_class("warning");
     body.append(&warning);
 
-    let layout = Rc::new(LayoutRows::new(&choices.storage));
+    // What the setup would like, with these answers. One that can't be read says
+    // so on the review page.
+    let wants = std::fs::read_to_string(&choices.manifest)
+        .ok()
+        .and_then(|raw| manifest::disk::wanted(&raw, &choices.answers).ok())
+        .unwrap_or_default();
+    let layout = Rc::new(LayoutRows::new(wants));
     body.append(&layout.group);
     let secure = secure_boot_row(choices.secure_boot);
     if manifest_os::installer::is_uefi() {
@@ -1075,8 +1082,8 @@ fn secure_boot_row(chosen: bool) -> adw::SwitchRow {
     row
 }
 
-/// The choices about the disk's layout. Everything starts switched off: the
-/// default is one filesystem filling the disk.
+/// The choices about the disk's layout. They start as the setup asks for. One that
+/// doesn't gets a filesystem filling the disk, and nothing else.
 struct LayoutRows {
     group: adw::PreferencesGroup,
     encrypt: adw::ExpanderRow,
@@ -1092,10 +1099,12 @@ struct LayoutRows {
     picked: Rc<Cell<bool>>,
     /// The sizes last filled in for the chosen disk, for the system and swap.
     suggested: std::cell::Cell<(u32, u32)>,
+    /// What the setup would like.
+    wants: Disk,
 }
 
 impl LayoutRows {
-    fn new(from: &Storage) -> LayoutRows {
+    fn new(wants: Disk) -> LayoutRows {
         let option = |title: &str, subtitle: &str, on: bool| {
             adw::ExpanderRow::builder()
                 .title(title)
@@ -1113,7 +1122,7 @@ impl LayoutRows {
         let encrypt = option(
             "Encrypt the disk",
             "Your files can't be read without a passphrase, which you type each time the computer starts",
-            from.passphrase.is_some(),
+            wants.encrypted == Some(true),
         );
         let passphrase = adw::PasswordEntryRow::builder().title("Passphrase").build();
         let confirm = adw::PasswordEntryRow::builder().title("Confirm passphrase").build();
@@ -1125,13 +1134,14 @@ impl LayoutRows {
         encrypt.add_row(&confirm);
         encrypt.add_row(&forget);
 
-        let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", from.root_gb.is_some());
+        let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", wants.separate_home == Some(true));
         let (root_row, root_size) =
-            size("Size of the system, in GB", "/home gets the rest", from.root_gb.unwrap_or(80), storage::MIN_ROOT_GB);
+            size("Size of the system, in GB", "/home gets the rest", 80, storage::MIN_ROOT_GB);
         home.add_row(&root_row);
 
-        let swap = option("Swap partition", "More room when memory runs out. Compressed swap in memory is always on", from.swap_gb.is_some());
-        let (swap_row, swap_size) = size("Size of the swap partition, in GB", "", from.swap_gb.unwrap_or(8), 1);
+        let swap_wanted = wants.swap_gb.filter(|gb| *gb > 0);
+        let swap = option("Swap partition", "More room when memory runs out. Compressed swap in memory is always on", swap_wanted.is_some());
+        let (swap_row, swap_size) = size("Size of the swap partition, in GB", "", swap_wanted.unwrap_or(8), 1);
         swap.add_row(&swap_row);
 
         // btrfs needs UEFI (see manifest_os::storage), so BIOS isn't offered it.
@@ -1147,10 +1157,8 @@ impl LayoutRows {
             Filesystem::Btrfs => "The boot menu can go back to before an update. Compresses files",
             Filesystem::Xfs => "Fast with large files. Can't be made smaller later",
         };
-        let chosen = filesystems.iter().position(|f| *f == from.kind()).unwrap_or(0);
-        filesystem.set_subtitle(describe(filesystems[chosen]));
-        filesystem.set_selected(chosen as u32);
-        let picked = Rc::new(Cell::new(from.filesystem.is_some()));
+        filesystem.set_subtitle(describe(filesystems[0]));
+        let picked = Rc::new(Cell::new(false));
         let (all, by_person) = (filesystems.clone(), picked.clone());
         filesystem.connect_selected_notify(move |row| {
             row.set_subtitle(all.get(row.selected() as usize).map(|f| describe(*f)).unwrap_or_default());
@@ -1158,13 +1166,17 @@ impl LayoutRows {
         });
 
         let group = adw::PreferencesGroup::builder().title("Layout").build();
+        let asks = wants.asks();
+        if !asks.is_empty() {
+            group.set_description(Some(&format!("This setup asks for {}. You can change it.", in_words(&asks))));
+        }
         group.add(&encrypt);
         group.add(&home);
         group.add(&swap);
         group.add(&filesystem);
-        // Sizes picked on an earlier visit aren't suggestions: 0 matches none.
-        let suggested = std::cell::Cell::new((from.root_gb.map_or(80, |_| 0), from.swap_gb.map_or(8, |_| 0)));
-        LayoutRows { group, encrypt, passphrase, confirm, home, root_size, swap, swap_size, filesystem, filesystems, picked, suggested }
+        // A size the setup asks for isn't a suggestion: 0 matches none.
+        let suggested = std::cell::Cell::new((80, swap_wanted.map_or(8, |_| 0)));
+        LayoutRows { group, encrypt, passphrase, confirm, home, root_size, swap, swap_size, filesystem, filesystems, picked, suggested, wants }
     }
 
     /// Fill in sizes that suit a disk, except where the person has set one.
@@ -1180,12 +1192,13 @@ impl LayoutRows {
         self.suggested.set((if root == 0 { 0 } else { fitting.0 }, if swap == 0 { 0 } else { fitting.1 }));
     }
 
-    /// Show the filesystem that suits what's chosen above, unless the person
+    /// Show the filesystem that fits what's chosen above, unless the person
     /// picked one.
-    fn suggest_filesystem(&self, suits: Filesystem) {
+    fn suggest_filesystem(&self, uefi: bool, kept: bool) {
         if self.picked.get() {
             return;
         }
+        let suits = Storage::fitting_filesystem(uefi, kept, &self.wants);
         if let Some(n) = self.filesystems.iter().position(|f| *f == suits) {
             self.filesystem.set_selected(n as u32);
         }
@@ -1210,11 +1223,20 @@ impl LayoutRows {
             None
         };
         Ok(Storage {
-            filesystem: self.filesystems.get(self.filesystem.selected() as usize).copied().filter(|_| self.picked.get()),
+            filesystem: self.filesystems.get(self.filesystem.selected() as usize).copied(),
             passphrase,
             root_gb: self.home.enables_expansion().then(|| self.root_size.value() as u32),
             swap_gb: self.swap.enables_expansion().then(|| self.swap_size.value() as u32),
+            settled: true,
         })
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn in_words(items: &[String]) -> String {
+    match items {
+        [first @ .., b, c] if !first.is_empty() => format!("{}, {b} and {c}", first.join(", ")),
+        _ => items.join(" and "),
     }
 }
 
@@ -1357,7 +1379,7 @@ impl DiskPicker {
             self.layout.suggest(bytes);
             let kept = !live::systems_kept(&self.disks.borrow(), &disk.path, beside.is_some()).is_empty();
             let uefi = manifest_os::installer::is_uefi();
-            self.layout.suggest_filesystem(Storage::suggested_filesystem(uefi, beside.is_some() || kept));
+            self.layout.suggest_filesystem(uefi, beside.is_some() || kept);
             self.warning.set_text(&match beside {
                 Some(_) => KEEP_WARNING.to_string(),
                 None => erase_warning(disk),
@@ -1635,7 +1657,6 @@ impl Choices {
             secure_boot: self.secure_boot.then_some(true),
             mirror: None,
         }
-        .settled(manifest_os::installer::is_uefi(), &self.kept)
     }
 }
 

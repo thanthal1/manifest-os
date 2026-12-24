@@ -94,21 +94,22 @@ error, so a typo fails loudly instead of being ignored.
 | `disk` | The whole disk to install to. It's **erased**, unless `alongside` is there. |
 | `mirror` | A package mirror to try before the others, as pacman writes one: `http://mirror.lan/$repo/os/$arch`. |
 | `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
-| `storage` | How it's laid out. Left out, or `{}`, it's one filesystem filling the disk. See below. |
+| `storage` | How it's laid out. What's left out is as the setup asks for (the manifest's `disk`), or else it's one filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), an `http(s)` URL, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). |
 | `secure_boot` | `true` sets the system up to start with Secure Boot on (the manifest's `boot.secure_boot`). Left out, it's done if Secure Boot is on now (`manifest::secureboot::on()`), and then whatever this says: the computer wouldn't start it otherwise. |
 | `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |
 | `hostname` | Overrides the manifest's `system.hostname`. |
 | `answers` | Answers to the manifest's survey questions, by question id. Values keep their JSON type: `true`, `8080`, `["a", "b"]`. This includes the questions every install asks (`system.timezone`, `system.locale`, `system.keyboard`), which `manifest describe` lists with the rest. |
 
-`storage` has four fields, all optional. Sizes are in GB (powers of 1000):
+`storage` has five fields, all optional. Sizes are in GB (powers of 1000):
 
 | Field | Meaning |
 |---|---|
-| `filesystem` | `btrfs`, `ext4` or `xfs`, for the system and `/home`. Left out, it's btrfs, or ext4 on BIOS and on a computer that keeps another system, on any of its disks. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. That can go back to before an update (`system.restore_points`), and can't list other systems. `InstallPlan::settled` fills it in, for a front-end that shows it. |
+| `filesystem` | `btrfs`, `ext4` or `xfs`, for the system and `/home`. Left out, it's what the setup asks for, or else btrfs, or ext4 on BIOS and on a computer that keeps another system, on any of its disks. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. That can go back to before an update (`system.restore_points`), and can't list other systems. `Storage::fitting_filesystem` says which it would be, for a front-end that shows it. |
 | `passphrase` | Encrypt the disk (LUKS2), all but `/boot`. It's typed each time the computer starts. At least 8 characters, and only unaccented ones, since a bare console asks for it. |
 | `root_gb` | Give the system this much, and a separate `/home` the rest. |
 | `swap_gb` | Add a swap partition of this size, inside the encryption if there is any. Compressed swap in memory isn't a disk choice: Manifest OS's base manifest turns it on (`system.zram`). |
+| `settled` | `true` when a person has gone through all of this: what the setup asks for no longer counts. A front-end with a page for the disk starts it from `manifest::disk::wanted(raw, answers)` and sets this. Without it, a setup that asks for encryption is refused if there's no `passphrase`. |
 
 An install with `alongside` that fails takes its own partitions away again and
 leaves the room it made as free space. So never run the same plan twice: read
@@ -121,9 +122,10 @@ sentence, and `InstallPlan::layout_problem(disk, uefi)` does for `alongside` and
 for a review page. The passphrase is only ever used to make and open the
 container: it's never written to the manifest, the log or the events.
 
-Everything in a plan except `disk`, `alongside` and `storage` ends up as fields in the manifest the engine
-applies. That's the build philosophy: the installer owns the disk, and the
-manifest says what the system is.
+Everything in a plan except `disk`, `alongside` and `mirror` ends up as fields in the
+manifest the engine applies. Of `storage`, that's what kind of disk it became, as
+the manifest's `disk`: a record, since only an installer lays out a disk
+([disk-in-the-manifest.md](disk-in-the-manifest.md)).
 
 The plan holds passwords, so write it somewhere only root and the front-end
 can read (mode `0600`), and delete it after the install. `provision` never

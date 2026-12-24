@@ -52,7 +52,6 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     };
     let uefi = is_uefi();
     let kept = crate::live::systems_kept(&crate::live::disks().unwrap_or_default(), &plan.disk, plan.alongside.is_some());
-    let plan = &plan.settled(uefi, &kept);
     if let Some(problem) = plan.layout_problem(disk.as_ref(), uefi) {
         bail!("the disk can't be laid out like that: {problem}");
     }
@@ -73,7 +72,7 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
         Some(_) if !ctx.dry_run => Some(crate::alongside::Table::read(&plan.disk)?),
         _ => None,
     };
-    let result = run(plan, disk.as_ref(), uefi, ctx);
+    let result = run(plan, disk.as_ref(), &kept, uefi, ctx);
     // Into the log before it's saved, so a copy on a USB stick says why.
     if let Err(e) = &result {
         println!("\n✗ The install failed: {e:#}");
@@ -92,7 +91,7 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     result
 }
 
-fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &Ctx) -> Result<()> {
+fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], uefi: bool, ctx: &Ctx) -> Result<()> {
     // 1. The live environment. Everything that can fail without touching the
     //    disk is checked here, before the disk is erased.
     stage(1);
@@ -102,7 +101,10 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, uefi: bool, ctx: &C
     ensure_online(ctx)?;
     // The clock first: a manifest from a URL needs working HTTPS.
     fix_clock(ctx);
-    let (manifest, loaded) = prepare_manifest(plan)?;
+    step("Checking the manifest");
+    let raw = read_manifest(&plan.manifest)?;
+    let plan = &settle(plan, &raw, disk, kept, uefi)?;
+    let (manifest, loaded) = prepare_manifest(plan, &raw, kept)?;
     choose_mirrors(plan.mirror.as_deref(), ctx);
     ensure_keyring(ctx)?;
     step("Looking up the setup's packages");
@@ -280,6 +282,24 @@ fn read_manifest(choice: &str) -> Result<String> {
     Ok(raw)
 }
 
+/// Fill in what the plan leaves open about the disk, from what the setup asks for
+/// with these answers and what suits the computer.
+fn settle(plan: &InstallPlan, raw: &str, disk: Option<&crate::live::Disk>, kept: &[String], uefi: bool) -> Result<InstallPlan> {
+    let wants = if plan.storage.settled {
+        Default::default()
+    } else {
+        manifest::disk::wanted(raw, &plan.answers).with_context(|| format!("the manifest ({}) can't be installed", plan.manifest))?
+    };
+    let (plan, notes) = plan.settled(uefi, kept, &wants, disk)?;
+    for note in notes {
+        println!("  · {note}");
+    }
+    match plan.layout_problem(disk, uefi) {
+        Some(problem) => bail!("the disk can't be laid out like that: {problem}"),
+        None => Ok(plan),
+    }
+}
+
 /// Put together the manifest to install, and make sure the engine will accept
 /// it, while the disk is still untouched: get it, write the person's choices
 /// into it as ordinary fields ([`InstallPlan::write_into`]), then load it with
@@ -290,13 +310,10 @@ fn read_manifest(choice: &str) -> Result<String> {
 /// Returns the manifest with the choices in it, and what it comes to here with
 /// the answers filled in. The first is what gets installed: the answers stay
 /// apart, for the engine to fill in on the machine.
-fn prepare_manifest(plan: &InstallPlan) -> Result<(String, manifest::manifest::Manifest)> {
-    step("Checking the manifest");
-    let raw = read_manifest(&plan.manifest)?;
+fn prepare_manifest(plan: &InstallPlan, raw: &str, kept: &[String]) -> Result<(String, manifest::manifest::Manifest)> {
     let mut doc: serde_json::Value =
-        serde_json::from_str(&raw).with_context(|| format!("the manifest ({}) is not JSON", plan.manifest))?;
-    let kept = crate::live::systems_kept(&crate::live::disks().unwrap_or_default(), &plan.disk, plan.alongside.is_some());
-    for note in plan.write_into(&mut doc, &kept)? {
+        serde_json::from_str(raw).with_context(|| format!("the manifest ({}) is not JSON", plan.manifest))?;
+    for note in plan.write_into(&mut doc, kept)? {
         println!("  · {note}");
     }
     let text = serde_json::to_string_pretty(&doc)?;
@@ -671,7 +688,7 @@ mod tests {
             let file = dir.join(name);
             std::fs::write(&file, manifest).unwrap();
             let plan = format!(r#"{{"disk":"/dev/null","manifest":"{}"{extra}}}"#, file.display());
-            prepare_manifest(&serde_json::from_str::<InstallPlan>(&plan).unwrap()).map_err(|e| format!("{e:#}"))
+            { let plan: InstallPlan = serde_json::from_str(&plan).unwrap(); read_manifest(&plan.manifest).and_then(|raw| prepare_manifest(&plan, &raw, &[])) }.map_err(|e| format!("{e:#}"))
         };
         let asks = r#"{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"WM","required":true}],"desktop":"{{wm}}"}"#;
 

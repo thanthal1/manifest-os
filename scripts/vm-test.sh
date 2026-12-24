@@ -358,7 +358,7 @@ run_vm 1800 "$out/boot.log" || true
 # 4. The first boot's checks
 # ---------------------------------------------------------------------------
 # A quiet boot can leave a terminal code on the line the report starts on.
-report="$(tr -d '\r' < "$out/boot.log" | sed -n '/MANIFEST_VM_CHECK_BEGIN/,/^MANIFEST_VM_CHECK_END/p' | sed '1s/.*MANIFEST/MANIFEST/')"
+report="$(tr -d '\r' < "$out/boot.log" | sed -n '/MANIFEST_VM_CHECK_BEGIN/,/^MANIFEST_VM_CHECK_END/p' | sed '1s/.*MANIFEST/MANIFEST/; s/^[^ ]* login: check /check /')"
 [[ -n $report ]] || fail "the installed system never reported (it didn't boot, or hung: see boot.log)"
 echo "$report" | tee "$out/report.txt"
 problems=()
@@ -404,6 +404,9 @@ if ((secure)); then
 fi
 # The disk's layout.
 grep -q "^check root=$filesystem on " <<<"$report" || problems+=("root isn't $filesystem")
+[[ -n $passphrase ]] && encrypted=true || encrypted=false
+grep -q "^check disk=.*\"filesystem\":\"$filesystem\"" <<<"$report" && grep -q "^check disk=.*\"encrypted\":$encrypted,.*\"swap_gb\":" <<<"$report" ||
+    problems+=("the manifest doesn't say what the disk is")
 swap="$(sed -n 's/^check swap=//p' <<<"$report")"
 [[ $swap == *zram0* ]] || problems+=("no compressed swap")
 [[ -z $(stored swap_gb) ]] || (($(wc -w <<<"$swap") >= 2)) || problems+=("the swap partition isn't in use")

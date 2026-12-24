@@ -158,7 +158,7 @@ the installer only writing the field into the staged manifest:
 | `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
 | `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
 | `execute`, when an install fails with Secure Boot on: `mokutil --revoke-import` | an engine command that forgets the key it queued. The engine queued it, so it should take it back. |
-| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | the other way round: the base manifest asks for restore points, and the filesystem follows. [docs/disk-in-the-manifest.md](docs/disk-in-the-manifest.md) has the choices, and none is picked yet. |
+| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | the other way round: the base manifest asks for restore points, and the filesystem follows. [docs/disk-in-the-manifest.md](docs/disk-in-the-manifest.md) has the rest: a setup can already ask for a kind of disk. |
 | `choose_mirrors`, whose list pacstrap copies to the installed system, a plan's own `mirror` included | a mirrors field, which the engine doesn't have yet. The live system's list is the installer's; the installed one's is the manifest's. |
 
 When you touch one of these, move it into the engine instead of extending it here.

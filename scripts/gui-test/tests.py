@@ -33,6 +33,16 @@ QUESTIONS = {
     ],
 }
 
+# Its question decides the disk.
+WORK = {
+    "schema_version": "1.0.0",
+    "meta": {"name": "For Work", "description": "Asks what the computer is for."},
+    "desktop": "sway",
+    "survey": [{"id": "work", "type": "boolean", "label": "Will it have work files on it?", "default": False}],
+    "disk": {"swap_gb": 4},
+    "conditional": [{"when": {"work": True}, "disk": {"filesystem": "xfs", "encrypted": True}}],
+}
+
 
 def same(what, got, wanted):
     if got != wanted:
@@ -142,7 +152,7 @@ def everything(gui):
     answers = got.pop("answers")
     same("the plan", got, {
         "disk": "/dev/pretend0",
-        "storage": {"filesystem": "btrfs", "passphrase": "open sesame now", "root_gb": 100, "swap_gb": 16},
+        "storage": {"filesystem": "btrfs", "passphrase": "open sesame now", "root_gb": 100, "swap_gb": 16, "settled": True},
         "manifest": "/tmp/setups/every-question.json",
         "account": {"username": "ada", "password": PASSWORD, "full_name": "Ada Lovelace"},
         "hostname": "asked",
@@ -233,7 +243,7 @@ def mistakes(gui):
     got = plan()
     same("the username", got["account"]["username"], "countess")
     same("the computer's name", got["hostname"], "engine")
-    same("the disk", (got["disk"], got["storage"]), ("/dev/pretend1", {"filesystem": "ext4", "passphrase": "long enough"}))
+    same("the disk", (got["disk"], got["storage"]), ("/dev/pretend1", {"filesystem": "ext4", "passphrase": "long enough", "settled": True}))
     accepted()
 
 
@@ -304,7 +314,7 @@ def beside(gui):
     gui.shot("done")
     got = plan()
     same("where it goes", (got["disk"], got["alongside"]), ("/dev/pretend0", {"shrink": "/dev/pretend0p2", "gb": 120}))
-    same("the layout", got["storage"], {"filesystem": "ext4", "swap_gb": 8})
+    same("the layout", got["storage"], {"filesystem": "ext4", "swap_gb": 8, "settled": True})
     same("the second try", plan(2)["alongside"], {"shrink": "/dev/pretend0p2", "gb": 60})
     accepted()
     log = Path("/out/dry-run.log").read_text()
@@ -351,6 +361,43 @@ def failures(gui):
     same("the plan of the third try", plan(3), plan(1))
     if "systemctl reboot" in asked_for():
         raise Failed("it restarted without being asked")
+
+
+def asks(gui):
+    """An answer decides how the disk starts out, the person can change it, and
+    the manifest says what it became."""
+    install_goes("ok")
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", "For Work")
+    gui.page("Questions")
+    gui.switch("Will it have work files on it?")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.says("This setup asks for XFS, encryption and a 4 GB swap partition. You can change it.")
+    gui.disk("Pretend SSD")
+    gui.says("Fast with large files.")
+    gui.button("Continue")
+    gui.says("Choose a passphrase for the disk.")
+    gui.shot("asked")
+    gui.fill("Passphrase", "long enough")
+    gui.fill("Confirm passphrase", "long enough")
+    gui.switch("Swap partition")
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+    gui.says("XFS · encrypted")
+    gui.button("The manifest that will be installed")
+    time.sleep(0.5)
+    gui.shot("review-manifest")
+    if '"encrypted": true' not in gui.everything_said():
+        raise Failed("the manifest on the review page doesn't say the disk is encrypted")
+    gui.erase()
+    gui.page("Installed")
+    got = plan()
+    same("the disk", got["storage"], {"filesystem": "xfs", "passphrase": "long enough", "settled": True})
+    accepted()
 
 
 def to_review_every_question(gui):
@@ -403,7 +450,7 @@ def setup(gui, stem):
     same("the manifest", got["manifest"], str(file))
     # Nobody chose a filesystem, and this one starts with UEFI. The tests on a
     # BIOS computer get ext4.
-    same("the disk", (got["disk"], got["storage"]), ("/dev/pretend1", {"filesystem": "btrfs"}))
+    same("the disk", (got["disk"], got["storage"]), ("/dev/pretend1", {"filesystem": "btrfs", "settled": True}))
     accepted()
 
 
@@ -499,6 +546,7 @@ def main(name):
     # one of every question.
     shutil.copytree("/bundled", "/tmp/setups", ignore=lambda d, names: [n for n in names if not n.endswith(".json")])
     Path("/tmp/setups/every-question.json").write_text(json.dumps(QUESTIONS))
+    Path("/tmp/setups/for-work.json").write_text(json.dumps(WORK))
     settings = Path("/tmp/.config/gtk-4.0/settings.ini")
     settings.parent.mkdir(parents=True)
     settings.write_text("[Settings]\ngtk-enable-animations=false\n")
@@ -518,7 +566,7 @@ def main(name):
         if name.startswith("setup:"):
             setup(gui, name.removeprefix("setup:"))
         else:
-            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside,
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks,
              "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")

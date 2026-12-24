@@ -98,7 +98,7 @@ def main():
     opt = ap.parse_args()
     # Every bundled setup gets a test of its own.
     setups = [f"setup:{p.stem}" for p in sorted(EXAMPLES.glob("*.json"))]
-    tests = {"everything": "uefi", "beside": "uefi", "mistakes": "bios", "offline": "bios", "failures": "bios", "no-disk": "bios",
+    tests = {"everything": "uefi", "beside": "uefi", "asks": "uefi", "mistakes": "bios", "offline": "bios", "failures": "bios", "no-disk": "bios",
              "snapshots": "uefi", "snapshots-wrong": "uefi",
              **{s: "uefi" for s in setups}}
     if opt.list:

@@ -10,6 +10,7 @@
 use crate::alongside::Alongside;
 use crate::storage::{Filesystem, Storage};
 use anyhow::{bail, Context, Result};
+use manifest::disk::Disk;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -35,8 +36,8 @@ pub struct InstallPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alongside: Option<Alongside>,
     /// How the disk is laid out: filesystem, encryption, a separate `/home`,
-    /// a swap partition. Left out, it's one filesystem filling the disk: btrfs
-    /// where that can start, else ext4.
+    /// a swap partition. What's left out is as the setup asks for, or else one
+    /// filesystem filling the disk: btrfs where that can start, else ext4.
     #[serde(default, skip_serializing_if = "is_default")]
     pub storage: Storage,
     /// The manifest to apply: a local path, an http(s) URL, or the name of one
@@ -69,13 +70,51 @@ fn is_default(storage: &Storage) -> bool {
 }
 
 impl InstallPlan {
-    /// The plan with what nobody chose about the disk filled in, for a computer
-    /// that goes on having the systems `kept`.
-    pub fn settled(&self, uefi: bool, kept: &[String]) -> InstallPlan {
+    /// The plan with what nobody chose about the disk filled in: from what the
+    /// setup `wants` of one ([`manifest::disk::wanted`]), and then what suits a
+    /// computer that goes on having the systems `kept`. `disk` is as in
+    /// [`InstallPlan::layout_problem`]. Returns what the setup doesn't get, too, as
+    /// sentences.
+    pub fn settled(&self, uefi: bool, kept: &[String], wants: &Disk, disk: Option<&crate::live::Disk>) -> Result<(InstallPlan, Vec<String>)> {
         let mut plan = self.clone();
+        let mut notes = Vec::new();
+        if self.storage.settled {
+            return Ok((plan, notes));
+        }
+        let storage = &mut plan.storage;
+        storage.settled = true;
         let stays = self.alongside.is_some() || !kept.is_empty();
-        plan.storage.filesystem.get_or_insert_with(|| Storage::suggested_filesystem(uefi, stays));
-        plan
+        if storage.filesystem.is_none() {
+            let fits = Storage::fitting_filesystem(uefi, stays, wants);
+            storage.filesystem = Some(fits);
+            if wants.filesystem.as_deref() == Some("btrfs") && fits != Filesystem::Btrfs {
+                let why = if uefi { "its boot menu couldn't list the other system" } else { "it needs a computer that starts with UEFI" };
+                notes.push(format!("the setup asks for btrfs, but {why}: using {}", fits.name()));
+            }
+        }
+        if wants.encrypted == Some(true) && storage.passphrase.is_none() {
+            // Left out without a word, someone would think their files are safe.
+            bail!(
+                "the setup asks for an encrypted disk: give the plan's `storage` a `passphrase`, or `\"settled\": true` \
+                 to go without encryption"
+            );
+        }
+        let bytes = match (&self.alongside, disk) {
+            (Some(beside), Some(disk)) => beside.bytes(disk).unwrap_or(disk.size_bytes),
+            (_, disk) => disk.map_or(u64::MAX, |d| d.size_bytes),
+        };
+        let without = storage.clone();
+        if wants.separate_home == Some(true) && storage.root_gb.is_none() {
+            storage.root_gb = Some(Storage::suggested_sizes(bytes).0);
+        }
+        if storage.swap_gb.is_none() {
+            storage.swap_gb = wants.swap_gb.filter(|gb| *gb > 0);
+        }
+        if *storage != without && storage.problem(bytes, uefi).is_some() && without.problem(bytes, uefi).is_none() {
+            *storage = without;
+            notes.push("the setup asks for more partitions than fit on this disk: going without them".into());
+        }
+        Ok((plan, notes))
     }
 
     /// What's wrong with the disk choices, if anything, as a person would read
@@ -133,6 +172,9 @@ impl InstallPlan {
                 notes.push(format!("the boot menu keeps the system as it was before the last {RESTORE_POINTS} updates"));
             }
         }
+
+        // From here on the manifest says what the disk is, not what it would like.
+        obj.insert("disk".into(), serde_json::to_value(self.storage.as_disk())?);
 
         if secure_boot_on || self.secure_boot.is_some() {
             let wanted = secure_boot_on || self.secure_boot == Some(true);
@@ -370,10 +412,39 @@ mod tests {
         assert_eq!(m.system.zram, Some(true));
     }
 
+    fn settled(plan: &str, uefi: bool, kept: &[String], wants: &str) -> Result<(InstallPlan, Vec<String>)> {
+        serde_json::from_str::<InstallPlan>(plan).unwrap().settled(uefi, kept, &serde_json::from_str(wants).unwrap(), None)
+    }
+
+    #[test]
+    fn a_setup_can_ask_for_a_kind_of_disk() {
+        let (nothing, windows) = (r#"{"disk":"/dev/vda","manifest":"x"}"#, ["Windows".to_string()]);
+        let wants = r#"{"filesystem":"btrfs","separate_home":true,"swap_gb":4}"#;
+        let (plan, notes) = settled(nothing, true, &[], wants).unwrap();
+        assert_eq!(plan.storage.as_disk(), serde_json::from_str(r#"{"filesystem":"btrfs","encrypted":false,"separate_home":true,"swap_gb":4}"#).unwrap());
+        assert!(notes.is_empty());
+        // Not where it couldn't start, and that's said.
+        for (uefi, kept) in [(false, &[][..]), (true, &windows[..])] {
+            let (plan, notes) = settled(nothing, uefi, kept, wants).unwrap();
+            assert_eq!((plan.storage.kind(), notes.len()), (Filesystem::Ext4, 1));
+        }
+        // The person comes first, field by field, and once they've seen it all
+        // the setup has no say.
+        let some = r#"{"disk":"/dev/vda","manifest":"x","storage":{"filesystem":"xfs"}}"#;
+        let storage = settled(some, true, &[], wants).unwrap().0.storage;
+        assert_eq!((storage.kind(), storage.swap_gb), (Filesystem::Xfs, Some(4)));
+        let all = r#"{"disk":"/dev/vda","manifest":"x","storage":{"filesystem":"ext4","settled":true}}"#;
+        assert_eq!(settled(all, true, &[], wants).unwrap().0.storage.summary(), "ext4 · not encrypted");
+        // Nobody's files are left readable without a word.
+        let private = r#"{"encrypted":true}"#;
+        assert!(settled(nothing, true, &[], private).unwrap_err().to_string().contains("passphrase"));
+        assert!(settled(all, true, &[], private).is_ok());
+    }
+
     #[test]
     fn the_filesystem_nobody_chose_suits_the_computer() {
         let kind = |json: &str, uefi: bool, kept: &[String]| {
-            serde_json::from_str::<InstallPlan>(json).unwrap().settled(uefi, kept).storage.filesystem.unwrap()
+            settled(json, uefi, kept, "{}").unwrap().0.storage.filesystem.unwrap()
         };
         let plain = r#"{"disk":"/dev/vda","manifest":"x","storage":{"swap_gb":8}}"#;
         let windows = ["Windows".to_string()];
