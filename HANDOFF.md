@@ -84,6 +84,13 @@ manifest until it's saved: `manifest diff` shows it, `manifest snapshot` writes 
 into the manifest, and the engine does that by itself before anything that would
 overwrite it.
 
+It's kept as its author wrote it, `{{id}}`s and all, with the person's `answers`
+beside its questions. `manifest answers color=blue` changes one, and what uses it
+follows. So nothing may read `manifest current` as if it were filled in:
+`history::current()` gives the filled-in one. Secrets aren't kept, and what needs one
+stays as it is on the system until it's given again. The rules are in the engine's
+`src/answers.rs`.
+
 What leaves the manifest leaves the system too, where it gives access or runs by
 itself: `sudo`, services, printing, `zram`, boot settings. Apps, accounts and files
 stay, and `manifest diff` lists them. `sync` never writes apps into the manifest,
@@ -345,6 +352,7 @@ needs newer libraries, CachyOS's kernel of that day, and back to the newest.
 | `brl remove --disable` is documented but refused: the option list in `brl-remove` leaves it out. `-d` works. | Not sent upstream yet. The engine uses `-d`. |
 | `/etc` sometimes fails while something else uses it: `close` says "bad file descriptor", reads get I/O errors, replacing `passwd` fails, and now and then a program reads another file's contents. `src/etcfs/etcfs.c` closes some descriptors twice, and the second takes one that another thread just opened. systemd aborts on such a `close`, which freezes the computer (seen once, during `systemctl daemon-reload`). [Issue 334](https://github.com/bedrocklinux/bedrocklinux-userland/issues/334) reports the ones in `m_opendir` and `m_readdir`. Our [pull request 339](https://github.com/bedrocklinux/bedrocklinux-userland/pull/339) (2026-12-24, branch `etcfs-double-close` of github.com/thanthal1/bedrocklinux-userland) also fixes `m_rename`, which gives more errors. | Fixed on the ISO: `iso/bedrock/etcfs-double-close.patch`. `iso/bedrock/test.sh` shows whether a release still needs it. A later `brl update` to a release without the fix would bring the bug back. |
 | The installer refuses btrfs if anything in `/boot` has "grub" in its name. With Secure Boot, shim only starts a file called `grubx64.efi`, which for us is systemd-boot. | Not sent upstream yet. `iso/bedrock/shim-is-not-grub.patch` has it look inside. Until 2026-12-24 btrfs with Secure Boot couldn't be installed. |
+| `timedatectl set-timezone` looks like it worked and doesn't change the clock: Bedrock puts its own `/etc/localtime` link back. | Not looked into upstream yet. `manifest` sets the zone in `bedrock.conf`, which works, and `manifest answers` can change it where a setup asks. |
 | `brl fetch` checks checksums against an index it never verifies, and Debian's comes over HTTP. | Not sent upstream yet. The engine builds what it can itself, with signatures checked, and warns before a fetch. |
 
 ## Repo layout

@@ -61,9 +61,9 @@ otherwise leave someone's files readable without a word.
   the base manifest asking for restore points.
 - **Nothing watches the disk.** A change is noticed the next time the engine looks:
   at a `diff`, a `snapshot` or an apply.
-- **Other answers aren't kept.** They're filled into the manifest and then gone. To
-  change one later, you edit every place it went. Keeping them would let someone
-  answer a question again, and have the setup follow.
+- **Answering again doesn't change a disk.** The system keeps its answers, and
+  `manifest answers work=true` changes one, but the disk stays as it is, and so does
+  what the manifest says it is. Reinstalling from it gives the same disk again.
 - **Mounts.** A second drive, a network folder or a swap file can be changed without
   erasing anything, so `sync` could apply those. The engine has nothing for them,
   and a line added to `/etc/fstab` is one no manifest knows about.

@@ -254,8 +254,8 @@ impl InstallPlan {
 
     /// The manifest this plan installs, from the picked one's text: the
     /// choices written in, then the survey answers filled in by the engine.
-    /// It's what the system keeps as its manifest (hardware conditions
-    /// aside, which are settled on the machine). For a review page.
+    /// The system keeps it with the answers beside the questions instead, so that
+    /// one can be changed later (`manifest answers`). For a review page.
     pub fn installed_manifest(&self, raw: &str, kept: &[String]) -> Result<Value> {
         let mut doc: Value = serde_json::from_str(raw).context("the manifest is not JSON")?;
         self.write_into(&mut doc, kept)?;
