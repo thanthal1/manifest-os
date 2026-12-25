@@ -116,11 +116,6 @@ password, and asks for one to change anything.
   Changing some shows what that would do, then runs `manifest answers --from -`. The
   answers go through standard input, since a secret can't be an argument. The rows
   are the installer's (`src/form.rs`).
-- **Known fault, in the engine:** a stratum that only a package names
-  (`alpine:figlet`, with no `strata`) is written into `strata` by the next recorded
-  change. Going back to before that then calls it left over, though it's in use.
-  Only the text is wrong. `add_missing_strata` in `history.rs` should skip the ones
-  `placement::strata` already gives.
 - **Updates:** holding every package at its version, and going back to the
   versions from before an update.
 
