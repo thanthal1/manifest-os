@@ -1,0 +1,592 @@
+etcfs: let Linux keep what can't change unnoticed
+
+Everything uses /etc, and Linux had to ask etcfs about all of it each time.
+Starting any program took ten requests, mostly for ld.so.preload and
+ld.so.cache. Now it takes two. Starting `true` on a laptop: 720 us with the
+release, 520 us with etcfs-faster.patch, 300 us with this, 250 us with no etcfs.
+
+- A stratum's own files only change through its /etc, or, for the one that
+  boots, through /bedrock/strata/NAME/etc. inotify notices the latter, within
+  the time a program needs to look again. So Linux may keep these.
+- Shared files are still asked about at every use, as another stratum may have
+  changed them. What was read is kept if the file is the same.
+- Files Bedrock adds lines to are asked about each time, as before.
+- A file removed by another stratum while it's open can still be read.
+
+2300 changes, made in one stratum and looked at in another, all showed at once.
+test.sh passes. Not sent upstream yet.
+
+diff --git a/src/etcfs/Makefile b/src/etcfs/Makefile
+index d3d0682..e6c6481 100644
+--- a/src/etcfs/Makefile
++++ b/src/etcfs/Makefile
+@@ -9,7 +9,8 @@
+ all: etcfs
+ 
+ etcfs: etcfs.c
+-	$(CC) $(CFLAGS) -std=c99 -D_FILE_OFFSET_BITS=64 etcfs.c -o etcfs -lfuse3 -lpthread
++	$(CC) $(CFLAGS) -std=c99 -D_FILE_OFFSET_BITS=64 etcfs.c -o etcfs -lfuse3 -lpthread \
++		-Wl,--wrap=fuse_reply_entry,--wrap=fuse_reply_attr,--wrap=fuse_reply_create
+ 
+ clean:
+ 	rm -f etcfs
+diff --git a/src/etcfs/etcfs.c b/src/etcfs/etcfs.c
+index 39d872f..6d77244 100644
+--- a/src/etcfs/etcfs.c
++++ b/src/etcfs/etcfs.c
+@@ -25,6 +25,7 @@
+ #include <linux/mount.h>
+ #include <pthread.h>
+ #include <pwd.h>
++#include <sys/inotify.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -236,6 +237,20 @@ int local_ref_fd = -1;
+  * Paths which should be global.
+  */
+ char **globals = NULL;
++
++/*
++ * What was last opened at each of those.  If it is the same when the file is
++ * opened again, Linux may keep what it has cached of the contents.
++ */
++struct identity {
++	dev_t dev;
++	ino_t ino;
++	off_t size;
++	struct timespec mtime;
++	struct timespec ctime;
++};
++struct identity *global_identities = NULL;
++pthread_mutex_t identity_lock = PTHREAD_MUTEX_INITIALIZER;
+ size_t global_cnt = 0;
+ size_t global_alloc = 0;
+ 
+@@ -272,6 +287,288 @@ pthread_rwlock_t cfg_lock;
+  */
+ int debug = 0;
+ 
++/*
++ * Caching
++ *
++ * Every program on the system uses /etc, most of them several times before
++ * they even start: the dynamic linker looks for ld.so.preload and reads
++ * ld.so.cache.  Each request Linux has to ask us about takes about as long as
++ * a few dozen system calls.
++ *
++ * A file which is local to this stratum only changes through this mount point,
++ * in which case Linux knows, or below it.  The latter is possible for the init
++ * stratum, as /bedrock/strata/<init>/etc is not an etcfs mount.  watch_thread()
++ * notices this and tells Linux.  Thus, Linux may cache:
++ *
++ * - The attributes and contents of local files.
++ * - Whether a local file exists, if it is directly in the mount point.  For
++ *   others we have to check whether the caller may access the directory.
++ *
++ * A global file may change at any time through another stratum's mount point.
++ * Linux has to ask about these each time a path is used.  However, it does not
++ * have to ask again for the open() and fstat() which follow at once, nor to
++ * read contents which are still the same.
++ *
++ * Files with an override are not cached, as they are checked when used.  The
++ * exception are symlinks which are as they should be.
++ *
++ * CACHE_LOCAL is a limit in case something is missed after all.
++ */
++#define CACHE_LOCAL 10.0
++/*
++ * Linux rounds this up to its clock's next tick.
++ */
++#define CACHE_GLOBAL_ATTR 0.000001
++
++/*
++ * How long Linux may cache the result of this thread's latest m_getattr().
++ */
++static __thread double cache_entry;
++static __thread double cache_attr;
++static __thread double cache_negative;
++
++static struct fuse *fuse_instance = NULL;
++
++/*
++ * Directories watched for changes below the mount point.  Index 0 and 1 are
++ * the local and global mount point.  Protected by watch_lock.
++ */
++struct watch {
++	int wd;
++	/*
++	 * As seen in the mount point, without trailing slash.
++	 */
++	char *path;
++};
++static struct watch *watches = NULL;
++static size_t watch_cnt = 0;
++static size_t watch_alloc = 0;
++static int watch_fd = -1;
++static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
++
++#define WATCH_EVENTS (IN_MODIFY | IN_ATTRIB | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_ONLYDIR)
++
++/*
++ * libfuse's path based API only has one timeout for everything.  The makefile
++ * has the linker direct its calls to these functions here so that we can set
++ * them per file.
++ */
++int __real_fuse_reply_entry(fuse_req_t req, const struct fuse_entry_param *e);
++int __real_fuse_reply_attr(fuse_req_t req, const struct stat *attr, double attr_timeout);
++int __real_fuse_reply_create(fuse_req_t req, const struct fuse_entry_param *e, const struct fuse_file_info *fi);
++
++int __wrap_fuse_reply_entry(fuse_req_t req, const struct fuse_entry_param *e)
++{
++	struct fuse_entry_param timed = *e;
++	timed.entry_timeout = cache_entry;
++	timed.attr_timeout = cache_attr;
++	if (e->ino == 0) {
++		if (cache_negative <= 0) {
++			return fuse_reply_err(req, ENOENT);
++		}
++		timed.entry_timeout = cache_negative;
++	}
++	return __real_fuse_reply_entry(req, &timed);
++}
++
++int __wrap_fuse_reply_attr(fuse_req_t req, const struct stat *attr, double attr_timeout)
++{
++	(void)attr_timeout;
++	return __real_fuse_reply_attr(req, attr, cache_attr);
++}
++
++int __wrap_fuse_reply_create(fuse_req_t req, const struct fuse_entry_param *e, const struct fuse_file_info *fi)
++{
++	struct fuse_entry_param timed = *e;
++	timed.entry_timeout = cache_entry;
++	timed.attr_timeout = cache_attr;
++	return __real_fuse_reply_create(req, &timed, fi);
++}
++
++/*
++ * Have Linux forget what it has cached about a path.
++ *
++ * May wait for other requests, and so must not be called with cfg_lock.  If
++ * names is set, must also not be called from an operation on a directory's
++ * contents, as that has the directory locked.
++ */
++static void uncache(const char *path, int names)
++{
++	if (fuse_instance == NULL) {
++		return;
++	}
++	(void)fuse_invalidate_path(fuse_instance, path);
++	if (names && path[0] == '/' && path[1] != '\0' && strchr(path + 1, '/') == NULL) {
++		(void)fuse_lowlevel_notify_inval_entry(fuse_get_session(fuse_instance),
++			FUSE_ROOT_ID, path + 1, strlen(path + 1));
++	}
++}
++
++/*
++ * Ensure changes to files in the directory which contains path are noticed.
++ *
++ * Call this before looking at what is to be cached.  Returns zero if changes
++ * would be missed.
++ */
++static int watch_parent(int ref_fd, const char *path)
++{
++	size_t len = strrchr(path, '/') - path;
++	int found = 0;
++
++	if (watch_fd < 0) {
++		return 0;
++	}
++	if (len == 0) {
++		/* m_init() watches these */
++		return 1;
++	}
++
++	pthread_mutex_lock(&watch_lock);
++	for (size_t i = 0; i < watch_cnt && !found; i++) {
++		found = strncmp(watches[i].path, path, len) == 0 && watches[i].path[len] == '\0';
++	}
++	if (!found) {
++		char dir[PATH_MAX];
++		int s = snprintf(dir, sizeof(dir), "/proc/self/fd/%d%.*s", ref_fd, (int)len, path);
++		if (watch_cnt == watch_alloc) {
++			struct watch *more = realloc(watches, (watch_alloc + 32) * sizeof(*watches));
++			if (more != NULL) {
++				watches = more;
++				watch_alloc += 32;
++			}
++		}
++		char *copy = strndup(path, len);
++		int wd = -1;
++		if (s > 0 && s < (int)sizeof(dir) && watch_cnt < watch_alloc && copy != NULL) {
++			wd = inotify_add_watch(watch_fd, dir, WATCH_EVENTS);
++		}
++		if (wd >= 0) {
++			watches[watch_cnt].wd = wd;
++			watches[watch_cnt].path = copy;
++			watch_cnt++;
++			found = 1;
++		} else {
++			free(copy);
++		}
++	}
++	pthread_mutex_unlock(&watch_lock);
++	return found;
++}
++
++/*
++ * Pass on changes made below the mount point.
++ *
++ * This also sees those made through it.  Linux already knows about these, with
++ * one exception: a name which became global by renaming a local file to it.
++ */
++static void *watch_thread(void *arg)
++{
++	(void)arg;
++	char buf[16384] __attribute__((aligned(__alignof__(struct inotify_event))));
++	ssize_t len;
++
++	while ((len = read(watch_fd, buf, sizeof(buf))) > 0 || (len < 0 && errno == EINTR)) {
++		for (char *p = buf; p < buf + len;) {
++			struct inotify_event *event = (struct inotify_event *)p;
++			p += sizeof(*event) + event->len;
++
++			char path[PATH_MAX];
++			path[0] = '\0';
++			pthread_mutex_lock(&watch_lock);
++			for (size_t i = 0; i < watch_cnt; i++) {
++				if (watches[i].wd != event->wd) {
++					continue;
++				}
++				int s = snprintf(path, sizeof(path), "%s/%s", watches[i].path, event->name);
++				if (event->len == 0 || s < 0 || s >= (int)sizeof(path)) {
++					path[0] = '\0';
++				}
++				if (event->mask & IN_IGNORED) {
++					/* directory is gone */
++					free(watches[i].path);
++					watches[i] = watches[--watch_cnt];
++					path[0] = '\0';
++				}
++				break;
++			}
++			pthread_mutex_unlock(&watch_lock);
++			if (path[0] != '\0') {
++				uncache(path, 1);
++			}
++			/*
++			 * If too much happened at once events are dropped.
++			 * CACHE_LOCAL is the limit for these.
++			 */
++		}
++	}
++	return NULL;
++}
++
++/*
++ * Returns the index of a path in globals, or a negative value if it is local.
++ */
++static inline ssize_t get_global(const char *const path)
++{
++	for (size_t i = 0; i < global_cnt; i++) {
++		if (strcmp(globals[i], path) == 0) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++static inline struct override *get_override(const char *const path)
++{
++	for (size_t i = 0; i < override_cnt; i++) {
++		if (strcmp(overrides[i].path, path) == 0) {
++			return &overrides[i];
++		}
++	}
++	return NULL;
++}
++
++/*
++ * Determine whether Linux may keep the contents it has cached of a file from
++ * when it was last open.
++ */
++static inline int may_keep_contents(int fd, const char *path)
++{
++	struct stat stbuf;
++	if (get_override(path) != NULL || fstat(fd, &stbuf) < 0 || !S_ISREG(stbuf.st_mode)) {
++		return 0;
++	}
++
++	ssize_t i = get_global(path);
++	if (i < 0) {
++		/*
++		 * The same file may be changed through its other names.
++		 */
++		return stbuf.st_nlink == 1 && watch_parent(local_ref_fd, path);
++	}
++
++	struct identity now = {
++		.dev = stbuf.st_dev,
++		.ino = stbuf.st_ino,
++		.size = stbuf.st_size,
++		.mtime = stbuf.st_mtim,
++		.ctime = stbuf.st_ctim,
++	};
++	pthread_mutex_lock(&identity_lock);
++	struct identity *last = &global_identities[i];
++	int same = last->dev == now.dev && last->ino == now.ino && last->size == now.size
++		&& last->mtime.tv_sec == now.mtime.tv_sec && last->mtime.tv_nsec == now.mtime.tv_nsec
++		&& last->ctime.tv_sec == now.ctime.tv_sec && last->ctime.tv_nsec == now.ctime.tv_nsec;
++	*last = now;
++	pthread_mutex_unlock(&identity_lock);
++
++	/*
++	 * Depending on Linux version and filesystem, two changes within
++	 * several milliseconds may get the same time.
++	 */
++	time_t age = time(NULL) - now.ctime.tv_sec;
++	return same && (age >= 2 || age < 0);
++}
++
+ /*
+  * Set the thread's euid, egid, and grouplist to that of the
+  * process calling a given FUSE filesystem call.
+@@ -826,6 +1123,12 @@ static int cfg_add_global(const char *const buf, size_t size)
+ 			return -ENOMEM;
+ 		}
+ 		globals = new_globals;
++		struct identity *new_identities =
++			realloc(global_identities, (global_cnt + 1) * sizeof(*new_identities));
++		if (new_identities == NULL) {
++			return -ENOMEM;
++		}
++		global_identities = new_identities;
+ 		global_alloc = global_cnt + 1;
+ 	}
+ 
+@@ -836,6 +1139,7 @@ static int cfg_add_global(const char *const buf, size_t size)
+ 	strcpy(global, buf_global);
+ 
+ 	globals[global_cnt] = global;
++	memset(&global_identities[global_cnt], 0, sizeof(*global_identities));
+ 	global_cnt++;
+ 
+ 	cfg_stat.st_size += strlen("global ") + strlen(global) + strlen("\n");
+@@ -891,6 +1195,7 @@ static int cfg_rm_global(const char *const buf, size_t size)
+ 
+ 	if (i != global_cnt) {
+ 		globals[i] = globals[global_cnt];
++		global_identities[i] = global_identities[global_cnt];
+ 	}
+ 
+ 	return size;
+@@ -1152,6 +1457,8 @@ static void *m_init(struct fuse_conn_info *conn, struct fuse_config *cfg)
+ {
+ 	(void)conn;
+ 
++	fuse_instance = fuse_get_context()->fuse;
++
+ 	/*
+ 	 * Do not allow requests to be interrupted.
+ 	 */
+@@ -1168,11 +1475,39 @@ static void *m_init(struct fuse_conn_info *conn, struct fuse_config *cfg)
+ 	cfg->nullpath_ok = 0;
+ 
+ 	/*
+-	 * Pick up changes from lower filesystem immediately.
++	 * These are set per file, see "Caching" above.  This one has to be set
++	 * for libfuse to ask.
+ 	 */
+ 	cfg->entry_timeout = 0;
+ 	cfg->attr_timeout = 0;
+-	cfg->negative_timeout = 0;
++	cfg->negative_timeout = 1;
++
++	/*
++	 * If anything here fails nothing local is cached.
++	 */
++	char dir[2][PATH_MAX];
++	pthread_t thread;
++	int fd = inotify_init1(IN_CLOEXEC);
++	watches = calloc(32, sizeof(*watches));
++	if (fd >= 0 && watches != NULL && procpath(local_ref_fd, dir[0], PATH_MAX) >= 0
++		&& procpath(global_ref_fd, dir[1], PATH_MAX) >= 0) {
++		watch_alloc = 32;
++		for (; watch_cnt < 2; watch_cnt++) {
++			watches[watch_cnt].path = strdup("");
++			watches[watch_cnt].wd = inotify_add_watch(fd, dir[watch_cnt], WATCH_EVENTS);
++			if (watches[watch_cnt].path == NULL || watches[watch_cnt].wd < 0) {
++				break;
++			}
++		}
++	}
++	if (watch_cnt == 2) {
++		watch_fd = fd;
++		if (pthread_create(&thread, NULL, watch_thread, NULL) != 0) {
++			watch_fd = -1;
++		} else {
++			pthread_detach(thread);
++		}
++	}
+ 
+ 	return NULL;
+ }
+@@ -1182,13 +1517,53 @@ static int m_getattr(const char *path, struct stat *stbuf, struct fuse_file_info
+ 	(void)fi;
+ 
+ 	DEBUG("m_getattr", path);
++
++	cache_entry = 0;
++	cache_attr = 0;
++	cache_negative = 0;
++
+ 	FS_IMP_SETUP(path);
+ 
+ 	if (strcmp(rpath, CFG_NAME) == 0) {
+ 		*stbuf = cfg_stat;
+ 		rv = 0;
+ 	} else {
++		int is_local = ref_fd == local_ref_fd;
++		int is_direct = path[1] != '\0' && strchr(path + 1, '/') == NULL;
++		struct override *override = get_override(path);
++		int is_watched = is_local && path[1] != '\0' && watch_parent(ref_fd, path);
++
+ 		rv = fstatat(ref_fd, rpath, stbuf, AT_SYMLINK_NOFOLLOW);
++
++		if (override != NULL && override->type == TYPE_SYMLINK && rv >= 0 && S_ISLNK(stbuf->st_mode)) {
++			char buf[PATH_MAX];
++			ssize_t len = readlinkat(ref_fd, rpath, buf, sizeof(buf));
++			if (len == (ssize_t) override->content_len && memcmp(buf, override->content, len) == 0) {
++				override = NULL;
++			}
++		}
++
++		if (override != NULL) {
++			/* Has to be checked again on next use */
++		} else if (!is_local) {
++			cache_attr = CACHE_GLOBAL_ATTR;
++		} else if (!is_watched) {
++			/* May change without notice */
++		} else if (rv >= 0) {
++			/*
++			 * A directory's attributes also depend on the global
++			 * files in it, and those of a file with several names
++			 * on what happens with the others.
++			 */
++			if (!S_ISDIR(stbuf->st_mode) && stbuf->st_nlink == 1) {
++				cache_attr = CACHE_LOCAL;
++			}
++			if (is_direct) {
++				cache_entry = CACHE_LOCAL;
++			}
++		} else if (is_direct && errno == ENOENT) {
++			cache_negative = CACHE_LOCAL;
++		}
+ 	}
+ 
+ 	FS_IMP_RETURN(rv);
+@@ -1455,6 +1830,8 @@ static int m_rmdir(const char *path)
+  */
+ static int m_rename(const char *from, const char *to, unsigned int flags)
+ {
++	const char *const from_path = from;
++	const char *const to_path = to;
+ 	DEBUG("m_rename:from", from);
+ 	DEBUG("m_rename:to", to);
+ 	FS_IMP_SETUP(from);
+@@ -1612,11 +1989,21 @@ clean_up_and_return:
+ 	if (to_fd >= 0) {
+ 		close(to_fd);
+ 	}
++	/*
++	 * The file keeps what is cached of it, but its new name may be one for
++	 * which that is not allowed.
++	 */
++	if (rv >= 0 && (get_global(to_path) >= 0 || get_override(to_path) != NULL)) {
++		pthread_rwlock_unlock(&cfg_lock);
++		uncache(from_path, 0);
++		return rv;
++	}
+ 	FS_IMP_RETURN(rv);
+ }
+ 
+ static int m_link(const char *from, const char *to)
+ {
++	const char *const from_path = from;
+ 	DEBUG("m_link:from", from);
+ 	DEBUG("m_link:to", to);
+ 	FS_IMP_SETUP(from);
+@@ -1629,6 +2016,15 @@ static int m_link(const char *from, const char *to)
+ 
+ 	rv = linkat(ref_fd, from, to_ref_fd, to, 0);
+ 
++	/*
++	 * It now has several names, and so may no longer be cached.
++	 */
++	if (rv >= 0) {
++		pthread_rwlock_unlock(&cfg_lock);
++		uncache(from_path, 0);
++		return rv;
++	}
++
+ 	FS_IMP_RETURN(rv);
+ }
+ 
+@@ -1733,6 +2129,7 @@ static int m_open(const char *path, struct fuse_file_info *fi)
+ 			 * There is nothing to flush if it cannot be written.
+ 			 */
+ 			fi->noflush = (fi->flags & O_ACCMODE) == O_RDONLY;
++			fi->keep_cache = may_keep_contents(fd, path);
+ 		}
+ 	}
+ 
+@@ -1747,8 +2144,13 @@ static int m_read(const char *path, char *buf, size_t size, off_t offset, struct
+ 	 * The caller's permissions were checked when it opened the file, so
+ 	 * read from that.  This can fail, such as with O_DIRECT, which wants an
+ 	 * aligned buffer.  If so, open the file again below.
++	 *
++	 * Also do so if another stratum replaced the file since.  What is read
++	 * is cached for everything which has something open at this path, which
++	 * may be the new one.
+ 	 */
+-	if (fi != NULL && (int)fi->fh >= 0) {
++	struct stat stbuf;
++	if (fi != NULL && (int)fi->fh >= 0 && fstat(fi->fh, &stbuf) >= 0 && stbuf.st_nlink > 0) {
+ 		ssize_t bytes_read = pread(fi->fh, buf, size, offset);
+ 		if (bytes_read >= 0) {
+ 			return bytes_read;
+@@ -1770,6 +2172,9 @@ static int m_read(const char *path, char *buf, size_t size, off_t offset, struct
+ 		if (fd >= 0) {
+ 			rv = pread(fd, buf, size, offset);
+ 			close(fd);
++		} else if (fi != NULL && (int)fi->fh >= 0) {
++			/* removed rather than replaced */
++			rv = pread(fi->fh, buf, size, offset);
+ 		} else {
+ 			rv = -1;
+ 		}
+@@ -1806,6 +2211,23 @@ static int m_write(const char *path, const char *buf, size_t size, off_t offset,
+ 			errno = EINVAL;
+ 		}
+ 		pthread_rwlock_unlock(&cfg_lock);
++		/*
++		 * The path which is second or, for add_override, third may
++		 * have to be looked up elsewhere now.
++		 */
++		char changed[PIPE_BUF];
++		if (rv >= 0 && size < sizeof(changed)) {
++			memcpy(changed, buf, size);
++			changed[size] = '\0';
++			char *save;
++			for (char *word = strtok_r(changed, " \n", &save); word != NULL;
++				word = strtok_r(NULL, " \n", &save)) {
++				if (word[0] == '/') {
++					uncache(word, 1);
++					break;
++				}
++			}
++		}
+ 		pthread_rwlock_rdlock(&cfg_lock);
+ 	} else {
+ 		int fd = openat(ref_fd, rpath, O_NONBLOCK | O_WRONLY | O_NOFOLLOW);

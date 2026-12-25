@@ -1,0 +1,776 @@
+brl: do less one after the other when starting up
+
+Bedrock's part of starting up took 0.94 s with start-and-login-faster.patch, and
+takes 0.53 s with this (three strata, in a VM). `brl apply` went from 300 to
+115 ms, and repairing a stratum from 200 to 80.
+
+- Each look into bedrock.conf went through all of it. Now it's a `case`, which is
+  the fastest look-up a shell has.
+- Strata are asked for their environments at the same time, their /etc is
+  configured at the same time, and pmm lists its files meanwhile.
+- Enabling a stratum entered the one with init for each of 40 mount commands. Now
+  it does so twice.
+- The state of a mount came from ten programs, and comes from three.
+- The list of init systems was made twice, and LVM looked for volume groups twice.
+- Shell functions that are used often set a variable instead of starting a
+  subshell.
+
+The mounts, configuration and login environments are the same after starting,
+`brl apply`, and disabling and enabling a stratum.
+
+Goes on top of start-login-without-subshells.patch. Not sent upstream yet.
+
+diff --git a/src/init/init b/src/init/init
+index 11f1237..a162289 100755
+--- a/src/init/init
++++ b/src/init/init
+@@ -264,7 +264,7 @@ pretty_print_options() {
+ 	i=0
+ 	IFS="
+ "
+-	for option in $(list_init_options); do
++	for option in ${init_options}; do
+ 		i=$((i + 1))
+ 		stratum="$(echo "${option}" | cut -d" " -f1)"
+ 		path="$(echo "${option}" | cut -d" " -f2)"
+@@ -288,7 +288,8 @@ get_init_choice() {
+ 	echo "Select init number to use for this session" >&2
+ 	echo "See /bedrock/etc/bedrock.conf [init] to change default init and timeout" >&2
+ 	echo "" >&2
+-	max="$(list_init_options | wc -l)"
++	init_options="$(list_init_options)"
++	max="$(echo "${init_options}" | grep -c .)"
+ 
+ 	wait_for_keyboard >&2
+ 
+@@ -316,7 +317,7 @@ get_init_choice() {
+ 		elif [ "${selected_num}" -gt "${max}" ]; then
+ 			true
+ 		elif [ "${selected_num}" -gt 0 ]; then
+-			list_init_options | awk -v"n=${selected_num}" 'NR==n {print $1":"$3}'
++			echo "${init_options}" | awk -v"n=${selected_num}" 'NR==n {print $1":"$3}'
+ 			return
+ 		fi
+ 		printf "${color_alert}Unrecognized choice, try again.${color_norm}\\n" >&2
+@@ -419,7 +420,6 @@ step_init "6"
+ 
+ step "Mounting ${color_file}fstab${color_norm}"
+ /bedrock/libexec/dmsetup mknodes
+-/bedrock/libexec/lvm vgscan --ignorelockingfailure
+ /bedrock/libexec/lvm vgchange -ay --ignorelockingfailure
+ mount -a
+ 
+diff --git a/src/slash-bedrock/libexec/brl-apply b/src/slash-bedrock/libexec/brl-apply
+index ba238e3..0fdae78 100755
+--- a/src/slash-bedrock/libexec/brl-apply
++++ b/src/slash-bedrock/libexec/brl-apply
+@@ -57,6 +57,14 @@ fi
+ lock
+ cfg_load
+ 
++# pmm takes a while to start and this does not depend on anything below.  Have
++# it run in the meantime.
++pmm_ui="$(cfg_value pmm user-interface)"
++if [ "${pmm_ui}" != "" ]; then
++	/bedrock/libexec/pmm "${pmm_ui}" pmm --list-pmm-ui-files >/bedrock/run/pmm-ui-files 2>/dev/null &
++	pmm_pid="${!}"
++fi
++
+ # Various fields below manage the timezone.  /bedrock/run/localtime does not use
+ # /usr/share/zoneinfo because some strata may not have a local zoneinfo database,
+ # which means they must look into /bedrock/cross.
+@@ -81,19 +89,21 @@ ln -fns "/bedrock/cross/zoneinfo/$(cfg_value "locale" "timezone")" /bedrock/run/
+ # special case fpath
+ envvars="$(cfg_keys "env-vars" | sed 's/^[^:]*://g' | grep -v "^fpath$" | sort | uniq)"
+ 
++# Set ${whole}, ${prefix}, ${infix} and ${suffix} to what the configuration has
++# for a variable, and ${combined} to the value to use where these can not be
++# combined with an existing one.
+ cfg_envvar() {
++	cfg_find "[env-vars]${1}"
++	whole="${cfg_found}"
++	cfg_find "[env-vars]PREFIX:${1}"
++	prefix="${cfg_found}"
++	cfg_find "[env-vars]INFIX:${1}"
++	infix="${cfg_found}"
++	cfg_find "[env-vars]SUFFIX:${1}"
++	suffix="${cfg_found}"
+ 	# Retain backwards compatibility with non-prefix/infix/suffix config
+ 	# system.
+-	whole="$(cfg_value "env-vars" "${1}")"
+-	if [ -n "${whole}" ]; then
+-		echo "${whole}"
+-		return
+-	fi
+-
+-	prefix="$(cfg_value "env-vars" "PREFIX:${1}")"
+-	infix="$(cfg_value "env-vars" "INFIX:${1}")"
+-	suffix="$(cfg_value "env-vars" "SUFFIX:${1}")"
+-	echo "${prefix}:${infix}:${suffix}"
++	combined="${whole:-${prefix}:${infix}:${suffix}}"
+ }
+ 
+ # Setup /etc/environment
+@@ -101,7 +111,8 @@ cat <<EOF >/bedrock/run/environment
+ LANG=$(cfg_value "locale" "LANG")
+ $(
+ 	for envvar in ${envvars}; do
+-		echo "${envvar}=$(cfg_envvar "${envvar}")"
++		cfg_envvar "${envvar}"
++		echo "${envvar}=${combined}"
+ 	done
+ )
+ EOF
+@@ -179,13 +190,9 @@ export LANG="$(cfg_value "locale" LANG)"
+ $(
+ 	# shellcheck disable=SC2030
+ 	for envvar in ${envvars}; do
++		cfg_envvar "${envvar}"
+ 		printf "br_dedup_envvar %s \"%s:\${%s}:%s:%s\" \"%s\"\n" \
+-			"${envvar}" \
+-			"$(cfg_value "env-vars" "PREFIX:${envvar}")" \
+-			"${envvar}" \
+-			"$(cfg_value "env-vars" "${envvar}")" \
+-			"$(cfg_value "env-vars" "INFIX:${envvar}")" \
+-			"$(cfg_value "env-vars" "SUFFIX:${envvar}")"
++			"${envvar}" "${prefix}" "${envvar}" "${whole}" "${infix}" "${suffix}"
+ 	done
+ )
+ 
+@@ -223,9 +230,9 @@ br_dedup_envvar() {
+ }
+ 
+ $(
++	cfg_envvar "fpath"
+ 	printf "export fpath=(\$(br_dedup_envvar \"%s:\${fpath}\" \"%s\" | sed 's/:/ /g'))\n" \
+-		"$(cfg_value "env-vars" "PREFIX:fpath"):$(cfg_value "env-vars" "fpath"):$(cfg_value "env-vars" "INFIX:fpath")" \
+-		"$(cfg_value "env-vars" "SUFFIX:fpath")"
++		"${prefix}:${whole}:${infix}" "${suffix}"
+ )
+ EOF
+ 
+@@ -254,19 +261,18 @@ set -e TZ
+ set -x LANG $(cfg_value "locale" "LANG")
+ $(
+ 	for envvar in ${envvars}; do
++		cfg_envvar "${envvar}"
+ 		printf "set -x %s (br_dedup_envvar \"%s:\$%s\" \"%s\")\n" \
+-			"${envvar}" \
+-			"$(cfg_value "env-vars" "PREFIX:${envvar}"):$(cfg_value "env-vars" "${envvar}"):$(cfg_value "env-vars" "INFIX:${envvar}")" \
+-			"${envvar}" \
+-			"$(cfg_value "env-vars" "SUFFIX:${envvar}")"
++			"${envvar}" "${prefix}:${whole}:${infix}" "${envvar}" "${suffix}"
+ 	done
+ )
+ functions -e br_dedup_envvar
+ EOF
+ 
+ # Setup /etc/sudoers configuration
++cfg_envvar "PATH"
+ cat <<EOF >/bedrock/run/sudoers
+-Defaults secure_path="$(cfg_envvar "PATH")"
++Defaults secure_path="${combined}"
+ Defaults env_keep+="BEDROCK_RESTRICT"
+ EOF
+ 
+@@ -275,9 +281,14 @@ EOF
+ cfg_crossfs "/proc/1/root/bedrock/strata/bedrock/bedrock/cross"
+ 
+ # configure etcfs
++etcfs_pids=""
+ for stratum in $(list_enabled_strata --include-hidden); do
+ 	root="$(stratum_root "${stratum}")"
+-	cfg_etcfs "/proc/1/root${root}/etc"
++	cfg_etcfs "/proc/1/root${root}/etc" &
++	etcfs_pids="${etcfs_pids} ${!}"
++done
++for pid in ${etcfs_pids}; do
++	wait "${pid}"
+ done
+ 
+ # Configure cross firmware.
+@@ -410,11 +421,12 @@ if "${need_shell_change}"; then
+ fi
+ 
+ # Setup pmm front-end.
+-pmm_ui="$(cfg_value pmm user-interface)"
+ if [ "${pmm_ui}" = "" ]; then
+ 	notice "Set [pmm]/user-interface in bedrock.conf and run \`brl apply\` to update pmm front-end(s)"
+ else
+-	pmm_ui_files="$(/bedrock/libexec/pmm "${pmm_ui}" pmm --list-pmm-ui-files 2>/dev/null)"
++	wait "${pmm_pid}"
++	pmm_ui_files="$(cat /bedrock/run/pmm-ui-files)"
++	rm -f /bedrock/run/pmm-ui-files
+ 	# Create front-end files
+ 	for file in ${pmm_ui_files}; do
+ 		tgt_contents="#!/bedrock/libexec/busybox sh
+diff --git a/src/slash-bedrock/libexec/brl-enable b/src/slash-bedrock/libexec/brl-enable
+index 2405f58..c211380 100755
+--- a/src/slash-bedrock/libexec/brl-enable
++++ b/src/slash-bedrock/libexec/brl-enable
+@@ -58,19 +58,32 @@ enable_stratum() {
+ 	# Ensure the stratum's root directory is a mount point.
+ 	stinit busybox mount --bind "${root}" "${root}"
+ 
+-	for mnt in $(cfg_values "global" "share"); do
+-		stinit busybox mkdir -p "${br_root}${mnt}" "${root}${mnt}"
+-		stinit busybox mount --make-rshared "${br_root}${mnt}" 2>/dev/null || true
+-		stinit busybox mount --rbind "${br_root}${mnt}" "${root}${mnt}"
+-		stinit busybox mount --make-rshared "${root}${mnt}"
+-	done
+-
+-	for mnt in $(cfg_values "global" "bind"); do
+-		stinit busybox mkdir -p "${br_root}${mnt}" "${root}${mnt}"
+-		stinit busybox mount --make-private "${br_root}${mnt}" 2>/dev/null || true
+-		stinit busybox mount --bind "${br_root}${mnt}" "${root}${mnt}"
+-		stinit busybox mount --make-private "${root}${mnt}"
+-	done
++	# Enter the init stratum once per loop rather than once per command.
++	# shellcheck disable=SC2016,SC2046
++	stinit busybox sh -euc '
++		br_root="${1}"
++		root="${2}"
++		shift 2
++		for mnt in "${@}"; do
++			mkdir -p "${br_root}${mnt}" "${root}${mnt}"
++			mount --make-rshared "${br_root}${mnt}" 2>/dev/null || true
++			mount --rbind "${br_root}${mnt}" "${root}${mnt}"
++			mount --make-rshared "${root}${mnt}"
++		done
++	' sh "${br_root}" "${root}" $(cfg_values "global" "share")
++
++	# shellcheck disable=SC2016,SC2046
++	stinit busybox sh -euc '
++		br_root="${1}"
++		root="${2}"
++		shift 2
++		for mnt in "${@}"; do
++			mkdir -p "${br_root}${mnt}" "${root}${mnt}"
++			mount --make-private "${br_root}${mnt}" 2>/dev/null || true
++			mount --bind "${br_root}${mnt}" "${root}${mnt}"
++			mount --make-private "${root}${mnt}"
++		done
++	' sh "${br_root}" "${root}" $(cfg_values "global" "bind")
+ 
+ 	(
+ 		drop_lock
+diff --git a/src/slash-bedrock/libexec/brl-repair b/src/slash-bedrock/libexec/brl-repair
+index 0ae6b55..37c70d8 100755
+--- a/src/slash-bedrock/libexec/brl-repair
++++ b/src/slash-bedrock/libexec/brl-repair
+@@ -121,8 +121,6 @@ ensure_mnt() {
+ 		stinit busybox mount --make-private "${br_root}${mnt}" 2>/dev/null || true
+ 		stinit busybox mount --make-private "${root}${mnt}"
+ 	fi
+-
+-	setup_binfmt_misc "${stratum}"
+ }
+ 
+ repair_bedrock() {
+@@ -189,6 +187,7 @@ repair_bedrock() {
+ 		)
+ 	"
+ 
++	setup_binfmt_misc "${stratum}"
+ 	enforce_symlinks "${stratum}"
+ 	enforce_shells
+ 	enforce_id_ranges
+@@ -242,6 +241,7 @@ repair_stratum() {
+ 		)
+ 	"
+ 
++	setup_binfmt_misc "${stratum}"
+ 	enforce_symlinks "${stratum}"
+ 
+ 	enforce_shells
+diff --git a/src/slash-bedrock/share/common-code b/src/slash-bedrock/share/common-code
+index 3ca2e39..55d6fea 100644
+--- a/src/slash-bedrock/share/common-code
++++ b/src/slash-bedrock/share/common-code
+@@ -568,12 +568,14 @@ is_enabled() {
+ 
+ # Checks if argument is the init-providing stratum
+ is_init() {
+-	[ "$(deref init)" = "$(deref "${1}")" ]
++	[ "${br_init_stratum:-$(deref init)}" = "${1}" ] ||
++		{ is_alias "${1}" && [ "$(deref init)" = "$(deref "${1}")" ]; }
+ }
+ 
+ # Checks if argument is the bedrock stratum
+ is_bedrock() {
+-	[ "bedrock" = "$(deref "${1}")" ]
++	[ "bedrock" = "${1}" ] ||
++		{ is_alias "${1}" && [ "bedrock" = "$(deref "${1}")" ]; }
+ }
+ 
+ # Prints the root of the given stratum from the point of view of the init
+@@ -595,6 +597,8 @@ stratum_root() {
+ 
+ 	if is_init "${stratum}"; then
+ 		echo "${init_root}"
++	elif is_stratum "${stratum}"; then
++		echo "/bedrock/strata/${stratum}"
+ 	else
+ 		echo "/bedrock/strata/$(deref "${stratum}")"
+ 	fi
+@@ -614,9 +618,24 @@ enforce_symlinks() {
+ 	stratum="${1}"
+ 	root="$(stratum_root --empty "${stratum}")"
+ 
++	# Usually, all of these are as they should be.  Look at all at once so
++	# that we do not have to look at each.
++	set --
++	for link in $(cfg_keys "symlinks"); do
++		set -- "${@}" "/proc/1/root${root}${link}"
++	done
++	cur_links="
++$(stat -c "%N" "${@}" 2>/dev/null)
++" || true
++
+ 	for link in $(cfg_keys "symlinks"); do
+ 		proc_link="/proc/1/root${root}${link}"
+ 		tgt="$(cfg_values "symlinks" "${link}")"
++		case "${cur_links}" in
++		*"
++'${proc_link}' -> '${tgt}'
++"*) continue ;;
++		esac
+ 		proc_tgt="/proc/1/root${root}${tgt}"
+ 		cur_tgt="$(readlink "${proc_link}")" || true
+ 
+@@ -1218,27 +1237,59 @@ mount_details() {
+ 	root="$(stratum_root --empty "${stratum}")"
+ 	br_root="/bedrock/strata/bedrock"
+ 
+-	if ! path="$(stinit busybox realpath "${root}${mount}" 2>/dev/null)"; then
++	# Both almost always exist, in which case one call suffices.
++	if paths="$(stinit busybox realpath "${root}${mount}" "${br_root}${mount}" 2>/dev/null)"; then
++		path="${paths%%
++*}"
++		br_path="${paths#*
++}"
++	elif path="$(stinit busybox realpath "${root}${mount}" 2>/dev/null)"; then
++		br_path=""
++	else
+ 		echo "missing:false:false"
+ 		return
+ 	fi
+ 
+-	# Get filesystem
+-	mountline="$(awk -v"mnt=${path}" '$5 == mnt' "/proc/1/mountinfo")"
+-	if [ -z "${mountline}" ]; then
++	# Get filesystem and, if it is shared, its peer group for both mounts.
++	# If several are mounted at the same place, consider the first.
++	mounts="$(awk -v"mnt=${path}" -v"br_mnt=${br_path}" '
++		function fields(i) {
++			filesystem = shared_nr = ""
++			for (i = 7; i < NF; i++) {
++				if ($i == "-") {
++					filesystem = $(i+1)
++					return
++				}
++				if (shared_nr == "" && $i ~ "shared:[0-9]") {
++					shared_nr = $i
++				}
++			}
++		}
++		$5 == mnt && !found {
++			fields()
++			found = filesystem":"shared_nr
++		}
++		$5 == br_mnt && !br_found {
++			fields()
++			br_found = shared_nr" "
++		}
++		END {
++			print found
++			print br_found
++		}' "/proc/1/mountinfo")"
++	br_shared_nr="${mounts#*
++}"
++	br_shared_nr="${br_shared_nr% }"
++	mounts="${mounts%%
++*}"
++	if [ -z "${mounts}" ]; then
+ 		echo "missing:false:false"
+ 		return
+ 	fi
+-	filesystem="$(echo "${mountline}" | awk '{
+-		for (i=7; i<NF; i++) {
+-			if ($i == "-") {
+-				print$(i+1)
+-				exit
+-			}
+-		}
+-	}')"
++	filesystem="${mounts%%:*}"
++	shared_nr="${mounts#*:}"
+ 
+-	if ! br_path="$(stinit busybox realpath "${br_root}${mount}" 2>/dev/null)"; then
++	if [ -z "${br_path}" ]; then
+ 		echo "${filesystem}:false:false"
+ 		return
+ 	fi
+@@ -1255,43 +1306,16 @@ mount_details() {
+ 		# global.
+ 		global=true
+ 	else
+-		path_stat="$(stinit busybox stat "${path}" 2>/dev/null | awk '$1 == "File:" {$2=""} $5 == "Links:" {$6=""}1')"
+-		br_path_stat="$(stinit busybox stat "${br_path}" 2>/dev/null | awk '$1 == "File:" {$2=""} $5 == "Links:" {$6=""}1')"
+-		if [ "${path_stat}" = "${br_path_stat}" ]; then
++		stats="$(stinit busybox stat -c "%d %i %f %u %g %s %b %t %T %X %Y %Z" "${path}" "${br_path}" 2>/dev/null)" || true
++		if [ -n "${stats}" ] && [ "${stats}" = "${stats%%
++*}
++${stats%%
++*}" ]; then
+ 			global=true
+ 		fi
+ 	fi
+ 
+ 	# Get shared
+-	shared_nr="$(echo "${mountline}" | awk '{
+-		for (i=7; i<NF; i++) {
+-			if ($i ~ "shared:[0-9]"){
+-				substr(/shared:/,"",$i)
+-				print $i
+-				exit
+-			} else if ($i == "-"){
+-				print ""
+-				exit
+-			}
+-		}
+-	}')"
+-	br_mountline="$(awk -v"mnt=${br_path}" '$5 == mnt' "/proc/1/mountinfo")"
+-	if [ -z "${br_mountline}" ]; then
+-		br_shared_nr=""
+-	else
+-		br_shared_nr="$(echo "${br_mountline}" | awk '{
+-			for (i=7; i<NF; i++) {
+-				if ($i ~ "shared:[0-9]"){
+-					substr(/shared:/,"",$i)
+-					print $i
+-					exit
+-				} else if ($i == "-"){
+-					print ""
+-					exit
+-				}
+-			}
+-		}')"
+-	fi
+ 	if [ -n "${shared_nr}" ] && [ "${shared_nr}" = "${br_shared_nr}" ]; then
+ 		shared=true
+ 	else
+@@ -1305,18 +1329,44 @@ mount_details() {
+ # Read the configuration once and have the functions below use that, rather than
+ # read and parse all of it for every item.  Later changes to the file are not
+ # noticed.
++#
++# This creates cfg_find(), which sets ${cfg_found} to the values it finds, one
++# per line, and fails if there are none.  Using it directly saves starting a
++# subshell, but requires that cfg_load() was called.
++#
++# It consists of a `case` with these items:
++# - {section} for cfg_keys()
++# - [section]key for cfg_value()
++# - <section>key for cfg_values()
++# as that is the fastest look-up a shell has.
++#
++# The parsing here must match that in those functions.
+ cfg_loaded=""
+-cfg_index=""
++br_init_stratum=""
+ cfg_load() {
++	# Which stratum provides init is determined during boot and does not
++	# change thereafter.  Have is_init() use this as well.
++	br_init_stratum="$(deref init)" || true
++
+ 	cfg_loaded=""
+ 	cfg_loaded="$(cfg_preparse)"
+-	# One line per item:
+-	# - {section}key for cfg_keys()
+-	# - [section]key=value for cfg_value()
+-	# - <section>key=value for each of cfg_values()
+-	#
+-	# The parsing here must match that in those functions.
+-	cfg_index="$(cfg_preparse | awk '
++	eval "$(cfg_preparse | awk -v"quote='" '
++	function quoted(str, parts, len, i, out) {
++		len = split(str, parts, quote)
++		out = quote parts[1]
++		for (i = 2; i <= len; i++) {
++			out = out quote "\\" quote quote parts[i]
++		}
++		return out quote
++	}
++	function add(item, value) {
++		if (!(item in found)) {
++			items[++items_len] = item
++			found[item] = value
++		} else {
++			found[item] = found[item]"\n"value
++		}
++	}
+ 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
+ 		sub(/^[ \t\r]*\[[ \t\r]*/, "")
+ 		sub(/[ \t\r]*\][ \t\r]*$/, "")
+@@ -1327,32 +1377,30 @@ cfg_load() {
+ 	/=/ && in_section {
+ 		key = substr($0, 0, index($0, "=")-1)
+ 		gsub(/[ \t\r]*/, "", key)
+-		print "{"section"}"key
++		add("{"section"}", key)
+ 		value = substr($0, index($0, "=")+1)
+ 		values_len = split(value, values, ",")
+ 		gsub(/^[ \t\r]*/, "", value)
+ 		gsub(/[ \t\r]*$/, "", value)
+-		print "["section"]"key"="value
++		add("["section"]"key, value)
+ 		for (i = 1; i <= values_len; i++) {
+ 			sub(/^[ \t\r]*/, "", values[i])
+ 			sub(/[ \t\r]*$/, "", values[i])
+-			print "<"section">"key"="values[i]
++			add("<"section">"key, values[i])
++		}
++	}
++	END {
++		print "cfg_find() {"
++		print "case \"${1}\" in"
++		for (i = 1; i <= items_len; i++) {
++			print quoted(items[i])") cfg_found="quoted(found[items[i]])" ;;"
+ 		}
++		print "*) cfg_found=\"\"; return 1 ;;"
++		print "esac"
++		print "}"
+ 	}')"
+ }
+ 
+-# Print what follows the given prefix in every line which starts with it.
+-cfg_lookup() (
+-	set -f
+-	IFS="
+-"
+-	for item in ${cfg_index}; do
+-		case "${item}" in
+-		"${1}"*) printf "%s\n" "${item#"${1}"}" ;;
+-		esac
+-	done
+-)
+-
+ # Pre-parse bedrock.conf:
+ #
+ # - join any continued lines
+@@ -1390,8 +1438,10 @@ cfg_sections() {
+ 
+ # Print all bedrock.conf keys in specified section
+ cfg_keys() {
+-	if [ -n "${cfg_index}" ]; then
+-		cfg_lookup "{${1}}"
++	if [ -n "${cfg_loaded}" ]; then
++		if cfg_find "{${1}}"; then
++			printf "%s\\n" "${cfg_found}"
++		fi
+ 		return
+ 	fi
+ 
+@@ -1412,8 +1462,10 @@ cfg_keys() {
+ # Print bedrock.conf value for specified section and key.  Assumes only one
+ # value and does not split value.
+ cfg_value() {
+-	if [ -n "${cfg_index}" ]; then
+-		cfg_lookup "[${1}]${2}="
++	if [ -n "${cfg_loaded}" ]; then
++		if cfg_find "[${1}]${2}"; then
++			printf "%s\\n" "${cfg_found}"
++		fi
+ 		return
+ 	fi
+ 
+@@ -1440,8 +1492,10 @@ cfg_value() {
+ # Print bedrock.conf values for specified section and key.  Expects one or more
+ # values in a comma-separated list and splits accordingly.
+ cfg_values() {
+-	if [ -n "${cfg_index}" ]; then
+-		cfg_lookup "<${1}>${2}="
++	if [ -n "${cfg_loaded}" ]; then
++		if cfg_find "<${1}>${2}"; then
++			printf "%s\\n" "${cfg_found}"
++		fi
+ 		return
+ 	fi
+ 
+@@ -1468,8 +1522,11 @@ cfg_values() {
+ 	}'
+ }
+ 
++# Set ${deduped} to the items of a colon separated list without duplicates and
++# without those which are specific to a user or to Bedrock.
+ dedup_filter_envvar() {
+-	envvar=""
++	deduped=""
++	old_ifs="${IFS}"
+ 	IFS=":"
+ 	# shellcheck disable=SC2068
+ 	for i in ${@}; do
+@@ -1479,34 +1536,23 @@ dedup_filter_envvar() {
+ 		"/home/"*) continue ;;
+ 		"/bedrock/"*) continue ;;
+ 		esac
+-		case ":${envvar}:" in
++		case ":${deduped}:" in
+ 		*":${i}:"*) ;;
+-		*) envvar="${envvar}:${i}" ;;
++		*) deduped="${deduped}:${i}" ;;
+ 		esac
+ 	done
+-	echo "${envvar#:}"
+-}
+-
+-# Print the first value of a variable in the output of `env`.
+-env_value() {
+-	case "
+-${1}" in
+-	*"
+-${2}="*)
+-		env_rest="
+-${1}"
+-		env_rest="${env_rest#*"
+-${2}="}"
+-		echo "${env_rest%%"
+-"*}"
+-		;;
+-	esac
++	IFS="${old_ifs}"
++	deduped="${deduped#:}"
+ }
+ 
+ # Configure crossfs mount point per bedrock.conf configuration.
+ cfg_crossfs() {
+ 	mount="${1}"
+ 
++	if [ -z "${cfg_loaded}" ]; then
++		cfg_load
++	fi
++
+ 	# For the purposes here, treat local alias as a stratum.  We do not
+ 	# want to dereference it, but rather pass it directly to crossfs.  It
+ 	# will dereference it at runtime.
+@@ -1531,58 +1577,72 @@ cfg_crossfs() {
+ 		fi
+ 	done
+ 
+-	PREFIX_PATH="$(cfg_value "env-vars" "PREFIX:PATH"):$(cfg_value "env-vars" "PATH")"
+-	SUFFIX_PATH="$(cfg_value "env-vars" "INFIX:PATH"):$(cfg_value "env-vars" "SUFFIX:PATH")"
+-	PREFIX_MANPATH="$(cfg_value "env-vars" "PREFIX:MANPATH"):$(cfg_value "env-vars" "MANPATH")"
+-	SUFFIX_MANPATH="$(cfg_value "env-vars" "INFIX:MANPATH"):$(cfg_value "env-vars" "SUFFIX:MANPATH")"
+-	PREFIX_INFOPATH="$(cfg_value "env-vars" "PREFIX:INFOPATH"):$(cfg_value "env-vars" "INFOPATH")"
+-	SUFFIX_INFOPATH="$(cfg_value "env-vars" "INFIX:INFOPATH"):$(cfg_value "env-vars" "SUFFIX:INFOPATH")"
+-	PREFIX_XDG_DATA_DIRS="$(cfg_value "env-vars" "PREFIX:XDG_DATA_DIRS"):$(cfg_value "env-vars" "XDG_DATA_DIRS")"
+-	SUFFIX_XDG_DATA_DIRS="$(cfg_value "env-vars" "INFIX:XDG_DATA_DIRS"):$(cfg_value "env-vars" "SUFFIX:XDG_DATA_DIRS")"
+-	PREFIX_TERMINFO_DIRS="$(cfg_value "env-vars" "PREFIX:TERMINFO_DIRS"):$(cfg_value "env-vars" "TERMINFO_DIRS")"
+-	SUFFIX_TERMINFO_DIRS="$(cfg_value "env-vars" "INFIX:TERMINFO_DIRS"):$(cfg_value "env-vars" "SUFFIX:TERMINFO_DIRS")"
+-	PREFIX_fpath="$(cfg_value "env-vars" "PREFIX:fpath"):$(cfg_value "env-vars" "fpath")"
+-	SUFFIX_fpath="$(cfg_value "env-vars" "INFIX:fpath"):$(cfg_value "env-vars" "SUFFIX:fpath")"
+-
+-	envvarmap=''
+-	localPATH=''
+-	localMANPATH=''
+-	localINFOPATH=''
+-	localXDG_DATA_DIRS=''
+-	localTERMINFO_DIRS=''
+-	localfpath=''
+-	for s in $(list_enabled_strata); do
++	# Asking a stratum for its environment takes a while.  Ask all of them at
++	# the same time.
++	asked="/bedrock/run/crossfs-env"
++	asked_strata="$(list_enabled_strata)"
++	asked_pids=""
++	for s in ${asked_strata}; do
++		: >"${asked}-${s}"
+ 		if [ -r "/bedrock/strata/${s}/etc/profile" ]; then
+-			out="$(/bedrock/bin/strat -r "${s}" /bin/sh -c '. /etc/profile ; env' 2>/dev/null)" || true
+-		else
+-			out=""
++			/bedrock/bin/strat -r "${s}" /bin/sh -c '. /etc/profile ; env' >"${asked}-${s}" 2>/dev/null &
++			asked_pids="${asked_pids} ${!}"
+ 		fi
+-		fpath="$(/bedrock/bin/strat -r "${s}" zsh -l -c "echo \"fpath=\${fpath}\"" 2>/dev/null | grep '^fpath=' | cut -d= -f2-)" || true
++		/bedrock/bin/strat -r "${s}" zsh -l -c "echo \"fpath=\${fpath}\"" >"${asked}-${s}-fpath" 2>/dev/null &
++		asked_pids="${asked_pids} ${!}"
++	done
++	for pid in ${asked_pids}; do
++		wait "${pid}" || true
++	done
+ 
+-		# shellcheck disable=SC20089
++	envvarmap=""
++	for envvar in PATH MANPATH INFOPATH XDG_DATA_DIRS TERMINFO_DIRS fpath; do
++		prefix=""
++		for key in "PREFIX:${envvar}" "${envvar}"; do
++			if cfg_find "[env-vars]${key}"; then
++				prefix="${prefix}:${cfg_found}"
++			fi
++		done
++		suffix=""
++		for key in "INFIX:${envvar}" "SUFFIX:${envvar}"; do
++			if cfg_find "[env-vars]${key}"; then
++				suffix="${suffix}:${cfg_found}"
++			fi
++		done
++
++		# "local" may be any stratum and thus gets what all have.
++		all=""
++		for s in ${asked_strata}; do
++			file="${asked}-${s}"
++			if [ "${envvar}" = "fpath" ]; then
++				file="${file}-fpath"
++			fi
++			value=""
++			while IFS= read -r line; do
++				case "${line}" in
++				"${envvar}="*)
++					value="${line#*=}"
++					break
++					;;
++				esac
++			done <"${file}"
++			if [ "${envvar}" = "fpath" ]; then
++				# zsh separates these with spaces
++				value="$(echo "${value}" | sed 's/ /:/g')"
++			fi
++			all="${all}:${value}"
++
++			dedup_filter_envvar "${prefix}:${value}:${suffix}"
++			envvarmap="${envvarmap}
++			envvarmap[\"${s}:\$${envvar}\"]=\"${deduped}\""
++		done
++		dedup_filter_envvar "${prefix}:${all}:${suffix}"
+ 		envvarmap="${envvarmap}
+-		envvarmap[\"${s}:\$PATH\"]=\"$(dedup_filter_envvar "${PREFIX_PATH}:$(env_value "${out}" "PATH"):${SUFFIX_PATH}")\"
+-		envvarmap[\"${s}:\$MANPATH\"]=\"$(dedup_filter_envvar "${PREFIX_MANPATH}:$(env_value "${out}" "MANPATH"):${SUFFIX_MANPATH}")\"
+-		envvarmap[\"${s}:\$INFOPATH\"]=\"$(dedup_filter_envvar "${PREFIX_INFOPATH}:$(env_value "${out}" "INFOPATH"):${SUFFIX_INFOPATH}")\"
+-		envvarmap[\"${s}:\$XDG_DATA_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_XDG_DATA_DIRS}:$(env_value "${out}" "XDG_DATA_DIRS"):${SUFFIX_XDG_DATA_DIRS}")\"
+-		envvarmap[\"${s}:\$TERMINFO_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_TERMINFO_DIRS}:$(env_value "${out}" "TERMINFO_DIRS"):${SUFFIX_TERMINFO_DIRS}")\"
+-		envvarmap[\"${s}:\$fpath\"]=\"$(dedup_filter_envvar "${PREFIX_fpath}:$(echo "${fpath}" | sed 's/ /:/g'):${SUFFIX_fpath}")\"
+-		"
+-		localPATH="$(dedup_filter_envvar "${localPATH}:$(env_value "${out}" "PATH")")"
+-		localMANPATH="$(dedup_filter_envvar "${localMANPATH}:$(env_value "${out}" "MANPATH")")"
+-		localINFOPATH="$(dedup_filter_envvar "${localINFOPATH}:$(env_value "${out}" "INFOPATH")")"
+-		localXDG_DATA_DIRS="$(dedup_filter_envvar "${localXDG_DATA_DIRS}:$(env_value "${out}" "XDG_DATA_DIRS")")"
+-		localTERMINFO_DIRS="$(dedup_filter_envvar "${localTERMINFO_DIRS}:$(env_value "${out}" "TERMINFO_DIRS")")"
+-		localfpath="$(dedup_filter_envvar "${localfpath}:$(echo "${fpath}" | sed 's/ /:/g')")"
++		envvarmap[\"local:\$${envvar}\"]=\"${deduped}\""
++	done
++	for s in ${asked_strata}; do
++		rm -f "${asked}-${s}" "${asked}-${s}-fpath"
+ 	done
+-	envvarmap="${envvarmap}
+-	envvarmap[\"local:\$PATH\"]=\"$(dedup_filter_envvar "${PREFIX_PATH}:${localPATH}:${SUFFIX_PATH}")\"
+-	envvarmap[\"local:\$MANPATH\"]=\"$(dedup_filter_envvar "${PREFIX_MANPATH}:${localMANPATH}:${SUFFIX_MANPATH}")\"
+-	envvarmap[\"local:\$INFOPATH\"]=\"$(dedup_filter_envvar "${PREFIX_INFOPATH}:${localINFOPATH}:${SUFFIX_INFOPATH}")\"
+-	envvarmap[\"local:\$XDG_DATA_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_XDG_DATA_DIRS}:${localXDG_DATA_DIRS}:${SUFFIX_XDG_DATA_DIRS}")\"
+-	envvarmap[\"local:\$TERMINFO_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_TERMINFO_DIRS}:${localTERMINFO_DIRS}:${SUFFIX_TERMINFO_DIRS}")\"
+-	envvarmap[\"local:\$fpath\"]=\"$(dedup_filter_envvar "${PREFIX_fpath}:${localfpath}:${SUFFIX_fpath}")\"
+-	"
+ 
+ 	cfg_preparse | awk \
+ 		-v"unordered_strata_string=${strata}" \

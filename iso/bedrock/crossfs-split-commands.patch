@@ -1,0 +1,41 @@
+crossfs: don't lose a command that Linux splits
+
+Bedrock configures crossfs by writing one line for each thing it serves. Linux
+splits a line that crosses a 4096 byte border. If only one or two characters were
+left for the second part, crossfs refused the line, and nothing noticed. Here
+that took away poweroff from /usr/local/sbin; which line it hits, if any, depends
+on the length of all the ones before it.
+
+Goes on top of crossfs-faster.patch. Not sent upstream yet.
+
+diff --git a/src/crossfs/crossfs.c b/src/crossfs/crossfs.c
+index 7f66ea5..47de0c0 100644
+--- a/src/crossfs/crossfs.c
++++ b/src/crossfs/crossfs.c
+@@ -2456,7 +2456,7 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
+ 	cfg_generation++;
+ 
+ 	static char nbuf[PIPE_BUF * 2 + 1];
+-	static char nbuf_len;
++	static size_t nbuf_len;
+ 	static int nbuf_continuation = 0;
+ 	if (!nbuf_continuation) {
+ 		nbuf[0] = '\0';
+@@ -2478,14 +2478,14 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
+ 		if (strchr(nbuf, '\n') == NULL) {
+ 			nbuf_continuation = 1;
+ 			rv = size;
+-		} else if (size >= CMD_CLEAR_LEN && memcmp(nbuf, CMD_CLEAR, CMD_CLEAR_LEN) == 0) {
++		} else if (nbuf_len >= CMD_CLEAR_LEN && memcmp(nbuf, CMD_CLEAR, CMD_CLEAR_LEN) == 0) {
+ 			cfg_clear();
+ 			rv = size;
+-		} else if (size >= CMD_ADD_LEN && memcmp(nbuf, CMD_ADD, CMD_ADD_LEN) == 0) {
++		} else if (nbuf_len >= CMD_ADD_LEN && memcmp(nbuf, CMD_ADD, CMD_ADD_LEN) == 0) {
+ 			if ((rv = cfg_add(nbuf)) >= 0) {
+ 				rv = size;
+ 			}
+-		} else if (size >= CMD_RM_LEN && memcmp(nbuf, CMD_RM, CMD_RM_LEN) == 0) {
++		} else if (nbuf_len >= CMD_RM_LEN && memcmp(nbuf, CMD_RM, CMD_RM_LEN) == 0) {
+ 			if ((rv = cfg_rm(nbuf)) >= 0) {
+ 				rv = size;
+ 			}

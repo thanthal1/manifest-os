@@ -1,0 +1,99 @@
+profile: start fewer subshells when logging in
+
+Combining the environment variables started a subshell for each, and in fish a
+sed as well. Logging in to bash took 14 ms, zsh 25 and fish 10; now 12, 20 and 5.
+The environments are the same in bash, dash, zsh, fish and busybox.
+
+Goes on top of start-and-login-faster.patch. Not sent upstream yet.
+
+diff --git a/src/slash-bedrock/libexec/brl-apply b/src/slash-bedrock/libexec/brl-apply
+index d4f5fc2..8876ee5 100755
+--- a/src/slash-bedrock/libexec/brl-apply
++++ b/src/slash-bedrock/libexec/brl-apply
+@@ -114,25 +114,27 @@ cat <<EOF >/bedrock/run/profile
+ #!/bin/sh
+ [ -n "\${BEDROCK_RESTRICT:-}" ] && return
+ 
++# Set variable \$1 to the lists \$2 and \$3 without duplicates.  This runs for
++# several variables at every login; avoid starting a subshell for each.
+ br_dedup_envvar() {
+-	envvar=""
+-	prefix="\${1}"
+-	suffix="\${2}"
++	[ -n "\${ZSH_VERSION:-}" ] && setopt local_options sh_word_split
++	br_envvar=""
++	br_ifs="\${IFS-unset}"
+ 	IFS=":"
+-	[ -n "\${ZSH_VERSION:-}" ] && setopt sh_word_split
+-	for i in \${prefix}; do
+-		case ":\${envvar}:\${suffix}:" in
+-			*":\${i}:"*) ;;
+-			*) [ -z "\${i}" ] || envvar="\${envvar}:\${i}" ;;
++	for br_item in \${2}; do
++		case ":\${br_envvar}:\${3}:" in
++			*":\${br_item}:"*) ;;
++			*) [ -z "\${br_item}" ] || br_envvar="\${br_envvar}:\${br_item}" ;;
+ 		esac
+ 	done
+-	for i in \${suffix}; do
+-		case ":\${envvar}:" in
+-			*":\${i}:"*) ;;
+-			*) [ -z "\${i}" ] || envvar="\${envvar}:\${i}" ;;
++	for br_item in \${3}; do
++		case ":\${br_envvar}:" in
++			*":\${br_item}:"*) ;;
++			*) [ -z "\${br_item}" ] || br_envvar="\${br_envvar}:\${br_item}" ;;
+ 		esac
+ 	done
+-	echo "\${envvar#:}"
++	if [ "\${br_ifs}" = "unset" ]; then unset IFS; else IFS="\${br_ifs}"; fi
++	export "\${1}=\${br_envvar#:}"
+ }
+ 
+ # Ask every stratum which \`brl list\` shows for the values its own /etc/profile
+@@ -162,7 +164,7 @@ $(
+ 	wait
+ 	echo "asked"
+ )"
+-for line in \$(echo "\${br_strata_env}"); do
++while read -r line; do
+ 	case "\${line}" in
+ $(
+ 	for envvar in ${envvars}; do
+@@ -170,7 +172,9 @@ $(
+ 	done
+ )
+ 	esac
+-done
++done <<BR_STRATA_ENV
++\${br_strata_env}
++BR_STRATA_ENV
+ unset line
+ 
+ unset TZ
+@@ -178,7 +182,7 @@ export LANG="$(cfg_value "locale" LANG)"
+ $(
+ 	# shellcheck disable=SC2030
+ 	for envvar in ${envvars}; do
+-		printf "export %s=\"\$(br_dedup_envvar \"%s:\${%s}:%s:%s\" \"%s\")\"\n" \
++		printf "br_dedup_envvar %s \"%s:\${%s}:%s:%s\" \"%s\"\n" \
+ 			"${envvar}" \
+ 			"$(cfg_value "env-vars" "PREFIX:${envvar}")" \
+ 			"${envvar}" \
+@@ -189,6 +193,7 @@ $(
+ )
+ 
+ unset -f br_dedup_envvar
++unset br_envvar br_ifs br_item
+ EOF
+ 
+ # Setup /etc/zsh/zprofile, /etc/zprofile
+@@ -245,7 +250,7 @@ function br_dedup_envvar
+ 			set -a envvar \$i
+ 		end
+ 	end
+-	echo -s :\$envvar | sed -e 's/::*/:/g' -e 's/^://' -e 's/:$//'
++	string join -- ":" \$envvar
+ end
+ 
+ set -e TZ

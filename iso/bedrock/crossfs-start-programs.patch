@@ -1,0 +1,286 @@
+crossfs, bouncer: ask for less when starting programs
+
+/bedrock/cross/pin/bin is first in the PATH, so each command's name was looked
+up there, to hear that there's no such file: 14 us, now 0.3. Whether there is one
+only depends on Bedrock's configuration, so Linux may keep the answer until that
+changes. It needs Linux 6.16, and is off with an older one.
+
+bouncer, which starts another stratum's program, asked crossfs for three things
+one at a time. Now it asks once. What it and strat add to a program's start went
+from 263 to 127 us.
+
+m_getattr() didn't set what it returns for .local-alias.
+
+The names in 1200 configuration changes were right at once, also with six
+programs looking meanwhile. Not sent upstream yet.
+
+diff --git a/src/bouncer/bouncer.c b/src/bouncer/bouncer.c
+index b05da96..5759837 100644
+--- a/src/bouncer/bouncer.c
++++ b/src/bouncer/bouncer.c
+@@ -24,42 +24,49 @@
+ #include <limits.h>
+ #include <linux/limits.h>
+ #include <stdio.h>
++#include <string.h>
+ #include <sys/xattr.h>
+ #include <unistd.h>
+ 
+ int main(int argc, char *argv[])
+ {
+ 	/*
+-	 * Which stratum do we want to be in?
++	 * Which stratum do we want to be in, which executable do we want to
++	 * run, and do we want to restrict the process to its own stratum?
++	 *
++	 * Try to get all of these at once.  They are separated by nulls, and
++	 * the last is only there if we do.
+ 	 */
+-	char target_stratum[PATH_MAX];
+-	ssize_t len = getxattr("/proc/self/exe", "user.bedrock.stratum",
+-		target_stratum, sizeof(target_stratum) - 1);
+-	if (len < 0) {
+-		fprintf(stderr, "bouncer: unable to determine target stratum\n");
+-		return errno;
+-	}
+-	target_stratum[len] = '\0';
++	char target[PATH_MAX * 2 + sizeof("restrict") + 1];
++	char *target_stratum = target;
++	char *target_path;
++	int restrict_flag = 0;
+ 
+-	/*
+-	 * Which executable do we want to run?
+-	 */
+-	char target_path[PATH_MAX];
+-	len = getxattr("/proc/self/exe", "user.bedrock.localpath", target_path, sizeof(target_path) - 1);
+-	if (len < 0) {
+-		fprintf(stderr, "bouncer: unable to determine target path\n");
+-		return errno;
+-	}
+-	target_path[len] = '\0';
++	ssize_t len = getxattr("/proc/self/exe", "user.bedrock.bouncer", target, sizeof(target) - 1);
++	if (len > 0) {
++		target[len] = '\0';
++		target_path = target_stratum + strlen(target_stratum) + 1;
++		restrict_flag = target_path + strlen(target_path) + 1 < target + len;
++	} else {
++		/*
++		 * Get them one at a time
++		 */
++		len = getxattr("/proc/self/exe", "user.bedrock.stratum", target_stratum, PATH_MAX - 1);
++		if (len < 0) {
++			fprintf(stderr, "bouncer: unable to determine target stratum\n");
++			return errno;
++		}
++		target_stratum[len] = '\0';
+ 
+-	/*
+-	 * Do we want to restrict the process to its own stratum?
+-	 */
+-	int restrict_flag = 0;
+-	char target_restrict[PATH_MAX];
+-	len = getxattr("/proc/self/exe", "user.bedrock.restrict", target_restrict, sizeof(target_restrict) - 1);
+-	if (len >= 0) {
+-		restrict_flag = 1;
++		target_path = target + PATH_MAX;
++		len = getxattr("/proc/self/exe", "user.bedrock.localpath", target_path, PATH_MAX - 1);
++		if (len < 0) {
++			fprintf(stderr, "bouncer: unable to determine target path\n");
++			return errno;
++		}
++		target_path[len] = '\0';
++
++		restrict_flag = getxattr("/proc/self/exe", "user.bedrock.restrict", NULL, 0) >= 0;
+ 	}
+ 
+ 	char *strat = "/bedrock/bin/strat";
+diff --git a/src/crossfs/Makefile b/src/crossfs/Makefile
+index 6080a0b..9d773af 100644
+--- a/src/crossfs/Makefile
++++ b/src/crossfs/Makefile
+@@ -9,7 +9,8 @@
+ all: crossfs
+ 
+ crossfs: crossfs.c
+-	$(CC) $(CFLAGS) -std=c99 -D_FILE_OFFSET_BITS=64 crossfs.c -o crossfs -lfuse3 -lpthread
++	$(CC) $(CFLAGS) -std=c99 -D_FILE_OFFSET_BITS=64 crossfs.c -o crossfs -lfuse3 -lpthread \
++		-Wl,--wrap=fuse_reply_entry,--wrap=fuse_reply_attr
+ 
+ clean:
+ 	rm -f crossfs
+diff --git a/src/crossfs/crossfs.c b/src/crossfs/crossfs.c
+index 47de0c0..8af3f44 100644
+--- a/src/crossfs/crossfs.c
++++ b/src/crossfs/crossfs.c
+@@ -76,6 +76,7 @@
+ #include <sys/xattr.h>
+ #include <errno.h>
+ #include <fuse3/fuse.h>
++#include <fuse3/fuse_lowlevel.h>
+ #include <linux/limits.h>
+ #include <pthread.h>
+ #include <stdio.h>
+@@ -134,6 +135,12 @@
+ 
+ #define RESTRICT_XATTR "user.bedrock.restrict"
+ #define RESTRICT_XATTR_LEN strlen(RESTRICT_XATTR)
++/*
++ * All of the above at once, each with a trailing null.  This saves bouncer from
++ * having to ask one at a time.  The last is only included if applicable.
++ */
++#define BOUNCER_XATTR "user.bedrock.bouncer"
++#define BOUNCER_XATTR_LEN strlen(BOUNCER_XATTR)
+ #define RESTRICT "restrict"
+ #define RESTRICT_LEN strlen(RESTRICT)
+ 
+@@ -477,6 +484,52 @@ static int openat2_available = 0;
+ static pthread_rwlock_t cfg_lock;
+ static pthread_mutex_t root_lock;
+ 
++/*
++ * Which paths exist outside of those which may be implemented by a backing file
++ * only depends on the configuration.  This includes most of what is looked up
++ * in /bedrock/cross/pin/bin, which is first in the $PATH, and so happens for
++ * every command.  Linux may cache these until the configuration changes, at
++ * which point incrementing the epoch has it forget all paths.
++ *
++ * This needs Linux 6.16 or newer.  If it does not work, they are not cached.
++ */
++#define CACHE_STATIC 86400.0
++static int epoch_works = 0;
++static struct fuse_session *session = NULL;
++
++/*
++ * Whether this thread's latest m_getattr() only depended on the configuration.
++ */
++static __thread int is_static;
++
++/*
++ * libfuse's path based API only has one timeout for everything.  The makefile
++ * has the linker direct its calls to these functions here so that we can set
++ * them per file.
++ */
++int __real_fuse_reply_entry(fuse_req_t req, const struct fuse_entry_param *e);
++int __real_fuse_reply_attr(fuse_req_t req, const struct stat *attr, double attr_timeout);
++
++int __wrap_fuse_reply_entry(fuse_req_t req, const struct fuse_entry_param *e)
++{
++	struct fuse_entry_param timed = *e;
++	if (is_static && __atomic_load_n(&epoch_works, __ATOMIC_RELAXED)) {
++		timed.entry_timeout = CACHE_STATIC;
++		timed.attr_timeout = CACHE_STATIC;
++	} else if (e->ino == 0) {
++		return fuse_reply_err(req, ENOENT);
++	}
++	return __real_fuse_reply_entry(req, &timed);
++}
++
++int __wrap_fuse_reply_attr(fuse_req_t req, const struct stat *attr, double attr_timeout)
++{
++	if (is_static && __atomic_load_n(&epoch_works, __ATOMIC_RELAXED)) {
++		attr_timeout = CACHE_STATIC;
++	}
++	return __real_fuse_reply_attr(req, attr, attr_timeout);
++}
++
+ /*
+  * Pre-calculated stat information.
+  */
+@@ -1829,12 +1882,27 @@ static inline int getattr_back(struct cfg_entry *cfg, const char *ipath, size_t
+ 	return rv;
+ }
+ 
++static void *m_init(struct fuse_conn_info *conn, struct fuse_config *cfg)
++{
++	(void)conn;
++
++	session = fuse_get_session(fuse_get_context()->fuse);
++	/*
++	 * This has to be set for libfuse to ask, see CACHE_STATIC.
++	 */
++	cfg->negative_timeout = 1;
++
++	return NULL;
++}
++
+ static int m_getattr(const char *ipath, struct stat *stbuf, struct fuse_file_info *fi)
+ {
+ 	(void)fi;
+ 
+ 	FS_IMP_SETUP(CFG_RDLOCK);
+ 
++	is_static = 0;
++
+ 	size_t ipath_len = strlen(ipath);
+ 	struct cfg_entry *cfg;
+ 	switch (classify_ipath(ipath, ipath_len, &cfg)) {
+@@ -1846,6 +1914,7 @@ static int m_getattr(const char *ipath, struct stat *stbuf, struct fuse_file_inf
+ 	case CLASS_ROOT:
+ 		*stbuf = vdir_stat;
+ 		rv = 0;
++		is_static = 1;
+ 		break;
+ 
+ 	case CLASS_CFG:
+@@ -1856,11 +1925,13 @@ static int m_getattr(const char *ipath, struct stat *stbuf, struct fuse_file_inf
+ 	case CLASS_LOCAL:
+ 		*stbuf = local_stat;
+ 		stbuf->st_size = get_local_stratum()->name_len;
++		rv = 0;
+ 		break;
+ 
+ 	case CLASS_ENOENT:
+ 	default:
+ 		rv = -ENOENT;
++		is_static = 1;
+ 		break;
+ 	}
+ 
+@@ -2494,6 +2565,8 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
+ 		}
+ 	}
+ 
++	__atomic_store_n(&epoch_works, fuse_lowlevel_notify_increment_epoch(session) >= 0, __ATOMIC_RELAXED);
++
+ 	FS_IMP_RETURN(rv);
+ }
+ 
+@@ -2508,6 +2581,7 @@ static int m_getxattr(const char *ipath, const char *name, char *value, size_t s
+ 	size_t ipath_len = strlen(ipath);
+ 	struct cfg_entry *cfg;
+ 	char bpath[PATH_MAX];
++	char all[PATH_MAX * 2 + RESTRICT_LEN + 1];
+ 	switch (classify_ipath(ipath, ipath_len, &cfg)) {
+ 	case CLASS_BACK:
+ 		;
+@@ -2529,6 +2603,21 @@ static int m_getxattr(const char *ipath, const char *name, char *value, size_t s
+ 			rv = 0;
+ 			target = RESTRICT;
+ 			target_len = RESTRICT_LEN;
++		} else if (pstrcmp(name, name_len, BOUNCER_XATTR,
++				BOUNCER_XATTR_LEN) == 0 && (cfg->filter == FILTER_BIN
++				|| cfg->filter == FILTER_BIN_RESTRICT)) {
++			rv = loc_first_bpath(cfg, ipath, ipath_len, &back, bpath);
++			if (rv >= 0) {
++				target = all;
++				target_len = deref(back)->name_len;
++				memcpy(all, deref(back)->name, target_len + 1);
++				strcpy(all + target_len + 1, bpath);
++				target_len += 1 + strlen(bpath);
++				if (cfg->filter == FILTER_BIN_RESTRICT) {
++					strcpy(all + target_len + 1, RESTRICT);
++					target_len += 1 + RESTRICT_LEN;
++				}
++			}
+ 		} else {
+ 			rv = -ENOTSUP;
+ 		}
+@@ -2595,6 +2684,7 @@ static void m_destroy(void *private_data)
+  * Implemented FUSE functions
+  */
+ static struct fuse_operations m_oper = {
++	.init = m_init,
+ 	.getattr = m_getattr,
+ 	.readlink = m_readlink,
+ 	.readdir = m_readdir,

@@ -52,8 +52,9 @@ the checksum (trust on first use). Review it and commit it.
 
 Fixes that Bedrock hasn't released yet are patches in [`bedrock/`](bedrock), and
 each says what it waits for upstream. `bedrock/build.sh` patches the installer's
-script, rebuilds the two programs they change, `etcfs` and `crossfs`, from the
-commit the release was made from, and puts them in that installer. Everything else in there stays as Bedrock released it. This needs
+scripts, rebuilds the four programs they change (`etcfs`, `crossfs`, `bouncer`
+and `strat`) from the commit the release was made from, and puts them in that
+installer. Everything else in there stays as Bedrock released it. This needs
 `meson` and `ninja`, and takes about a minute the first time. The patches are
 GPL-2.0, like Bedrock.
 

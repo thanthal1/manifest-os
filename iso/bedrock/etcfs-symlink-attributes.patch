@@ -1,0 +1,25 @@
+etcfs: list no attributes for a symlink rather than fail
+
+`ls -l` said "Too many levels of symbolic links" for every symlink in /etc, such
+as /etc/localtime, and failed. Asking for one attribute already works.
+
+Not sent upstream yet.
+
+diff --git a/src/etcfs/etcfs.c b/src/etcfs/etcfs.c
+index 6d77244..1837e69 100644
+--- a/src/etcfs/etcfs.c
++++ b/src/etcfs/etcfs.c
+@@ -2476,6 +2476,13 @@ static int m_listxattr(const char *path, char *list, size_t size)
+ 			rv = llistxattr(buf, list, size);
+ 		}
+ 		close(fd);
++	} else if (errno == ELOOP) {
++		/*
++		 * This is a symlink.  As m_getxattr() explains, there is no way
++		 * to read its attributes.  It indicates there are none; do the
++		 * same here, as otherwise `ls -l` complains about every symlink.
++		 */
++		rv = 0;
+ 	} else {
+ 		rv = -1;
+ 	}
