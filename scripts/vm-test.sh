@@ -306,7 +306,9 @@ grep -q '^INSTALL_EXIT=0' "$out/install.log" ||
     fail "the install didn't succeed: $(grep -a '^INSTALL_EXIT=' "$out/install.log" || tail -n 3 "$out/install.log" | tr -d '\r')"
 # The progress events a front-end would read (docs/front-ends.md): all six
 # stages, in order, then `finished` and nothing after it.
-events="$(tr -d '\r' < "$out/install.log" | sed -n 's/^EVENT //p')"
+# The console's login prompt can be on the line that one of ours starts on.
+log="$(tr -d '\r' < "$out/install.log" | sed 's/^[^ ]* login: \([A-Z_]*[ =]\)/\1/')"
+events="$(sed -n 's/^EVENT //p' <<<"$log")"
 printf '%s\n' "$events" > "$out/events.jsonl"
 stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]*$' | paste -sd' ')"
 [[ $stages == "1 2 3 4 5 6" ]] || fail "the events didn't report the six stages in order (got: ${stages:-none})"
@@ -314,7 +316,6 @@ stages="$(grep -o '"event":"stage","index":[0-9]*' <<<"$events" | grep -o '[0-9]
     fail "the events didn't end with finished: $(tail -n1 <<<"$events")"
 ! grep -q test1234 <<<"$events" || fail "the events contain the account password"
 [[ -z $passphrase ]] || ! grep -aqF "$passphrase" "$out/install.log" || fail "the install log contains the disk's passphrase"
-log="$(tr -d '\r' < "$out/install.log")"
 for bad in missing.json refused.json typo.json; do
     grep -q "^REFUSED $bad refused=yes disk-untouched=yes:" <<<"$log" ||
         fail "a manifest that can't be installed wasn't refused before the disk: $(grep "^REFUSED $bad" <<<"$log" || echo "no report for $bad")"
@@ -371,6 +372,7 @@ grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn'
 grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")
 grep -q '^check root-account=L' <<<"$report" || problems+=("root isn't locked")
 grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time zone wasn't applied")
+grep -q '^check timezone-name=Europe/Dublin$' <<<"$report" || problems+=("systemd doesn't know which time zone it is")
 grep -q '^check boot-menu-wait=0$' <<<"$report" || problems+=("Bedrock's settings weren't applied")
 grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited at Bedrock's menu")
 grep -q '^check by-hand= *$' <<<"$report" || problems+=("a new system says it was changed by hand")

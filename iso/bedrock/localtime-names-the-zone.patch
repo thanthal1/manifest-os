@@ -1,0 +1,75 @@
+etc: link /etc/localtime into the stratum's own zoneinfo where it has one
+
+systemd and libstdc++ get the timezone's name from what the /etc/localtime
+symlink says, and only know /usr/share/zoneinfo/<timezone>. Bedrock links it to
+/bedrock/run/localtime, so `timedatectl` shows no timezone and C++ programs,
+waybar's clock among them, use UTC. Each stratum has its own /etc, so those with
+the file can link to it directly. The rest keep going through /bedrock/cross.
+
+Fixes https://github.com/bedrocklinux/bedrocklinux-userland/issues/161
+Not sent to Bedrock yet.
+
+--- a/src/slash-bedrock/libexec/brl-apply
++++ b/src/slash-bedrock/libexec/brl-apply
+@@ -56,14 +56,12 @@
+ # lock after brl-repair above, as it locks
+ lock
+ 
+-# Various fields below manage the timezone.  Timezone information should not be
+-# read from /usr/share/zoneinfo because:
+-# - It is a local file and different strata could have differing values, which
+-# would result in subtle time issues which would be difficult for users to
+-# detect or debug.  Using /bedrock/cross ensures a consistent timezone value
+-# across all strata.
+-# - Some strata may not have a locale zoneinfo database, which means they must
+-# look into /bedrock/cross.
++# Various fields below manage the timezone.  /bedrock/run/localtime does not use
++# /usr/share/zoneinfo because some strata may not have a local zoneinfo database,
++# which means they must look into /bedrock/cross.
++#
++# Strata which do have one get an /etc/localtime which links directly into it, as
++# some software does not recognize the timezone otherwise.  See cfg_etcfs().
+ #
+ # We cannot use TZ=:/etc/localtime or TZ=:/bedrock/cross/zoneinfo/<timezone>
+ # because of a bug in chromium and the many programs which build off of
+@@ -74,8 +72,7 @@
+ # https://chromium-review.googlesource.com/c/chromium/deps/icu/+/1006219/
+ #
+ # By ensuring TZ is unset, all tested software including chromium, glibc, and
+-# musl, fall back to /etc/localtime, which is symlinked (eventually) to
+-# /bedrock/cross.
++# musl, fall back to /etc/localtime.
+ 
+ # Set up /etc/localtime
+ ln -fns "/bedrock/cross/zoneinfo/$(cfg_value "locale" "timezone")" /bedrock/run/localtime
+--- a/src/slash-bedrock/share/common-code
++++ b/src/slash-bedrock/share/common-code
+@@ -1626,7 +1626,18 @@
+ cfg_etcfs() {
+ 	mount="${1}"
+ 
++	# Some software, such as systemd and libstdc++, reads the timezone's
++	# name out of the /etc/localtime symlink, and only recognizes
++	# /usr/share/zoneinfo/<timezone>.  Link there in strata which have that
++	# file.  Others can only get it from another stratum.
++	localtime="/bedrock/run/localtime"
++	timezone="$(cfg_value "locale" "timezone")"
++	if [ -n "${timezone}" ] && [ -f "${mount%/etc}/usr/share/zoneinfo/${timezone}" ]; then
++		localtime="/usr/share/zoneinfo/${timezone}"
++	fi
++
+ 	cfg_preparse | awk \
++		-v"localtime=${localtime}" \
+ 		-v"fscfg=${mount}/.bedrock-config-filesystem" '
+ 	# get section
+ 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
+@@ -1671,6 +1682,9 @@
+ 		}
+ 	}
+ 	section == "etc-symlinks" {
++		if (key == "localtime" && n_values[1] == "/bedrock/run/localtime") {
++			n_values[1] = localtime
++		}
+ 		target = "override symlink /"key" "n_values[1]
+ 		n_targets[++targets_len] = target
+ 		targets[target] = target

@@ -4,12 +4,12 @@
 #   iso/bedrock/build.sh OFFICIAL.sh OUTPUT.sh
 #
 # The patches are fixes that Bedrock doesn't have in a release yet; each says
-# what it waits for upstream. They touch the installer's own script, which is
-# patched as it is, or one program, etcfs, which serves /etc. So this builds that
-# one, from the commit the release was made from and with Bedrock's own makefile,
-# and puts it in the official installer. Everything else in there stays what
-# Bedrock released. Its signature no longer fits, so
-# it is left out; the hijack doesn't look at it.
+# what it waits for upstream. They touch the installer's own script or Bedrock's
+# other scripts, which are patched as they are, or one program, etcfs, which
+# serves /etc. So this builds that one, from the commit the release was made from
+# and with Bedrock's own makefile, and puts it and the patched scripts in the
+# official installer. Everything else in there stays what Bedrock released. Its
+# signature no longer fits, so it is left out; the hijack doesn't look at it.
 #
 # When a Bedrock release has the fixes: bump VERSION in src/bedrock.rs, and
 # delete the patches. With none left, iso/build.sh takes the release as it is.
@@ -53,11 +53,12 @@ export_to musl "$work/bedrock/vendor/musl" "$musl_commit"
 touch "$work"/bedrock/vendor/{libfuse,musl}/.success_fetching_source
 
 cd "$work/bedrock"
+cp -r src/slash-bedrock "$work/released"
 for patch in "$here"/*.patch; do
     [[ -e $patch ]] || continue
-    outside="$(git apply --numstat "$patch" | cut -f3 | grep -Ev '^src/(etcfs/|installer/installer\.sh$)' || true)"
+    outside="$(git apply --numstat "$patch" | cut -f3 | grep -Ev '^src/(etcfs/|installer/installer\.sh$|slash-bedrock/(libexec|share)/)' || true)"
     if [[ -n $outside ]]; then
-        echo "$(basename "$patch") changes $outside, and this only rebuilds etcfs and patches installer.sh" >&2
+        echo "$(basename "$patch") changes $outside, and this only rebuilds etcfs and patches scripts" >&2
         exit 1
     fi
     git apply "$patch"
@@ -83,10 +84,11 @@ for patch in "$here"/*.patch; do
     patch --quiet --fuzz=0 --no-backup-if-mismatch "$work/script.sh" "$patch"
 done
 
-python - "$official" "$work/script.sh" "build/$arch/bedrock/libexec/etcfs" "$work/installer.sh" <<'PY'
+python - "$official" "$work/script.sh" "build/$arch/bedrock/libexec/etcfs" "$work/released" src/slash-bedrock "$work/installer.sh" <<'PY'
 import gzip, hashlib, io, re, sys, tarfile
+from pathlib import Path
 
-official, patched, etcfs, output = sys.argv[1:]
+official, patched, etcfs, released, scripts, output = sys.argv[1:]
 begin, end = b"\n-----BEGIN TARBALL-----\n", b"\n-----END TARBALL-----\n"
 script, rest = open(official, "rb").read().split(begin, 1)
 packed = rest.rsplit(end, 1)[0]
@@ -103,17 +105,34 @@ assert set_sum(script, old) == script, "the official installer's files don't mat
 
 script = open(patched, "rb").read().removesuffix(b"\n")
 
-new, swapped = io.BytesIO(), 0
+# What to put in place of what's there: etcfs, and the scripts a patch changed.
+new_files = {"bedrock/libexec/etcfs": (None, Path(etcfs).read_bytes())}
+for path in Path(released).rglob("*"):
+    name = path.relative_to(released)
+    if path.is_file() and not path.is_symlink():
+        before, after = path.read_bytes(), (Path(scripts) / name).read_bytes()
+        if before != after:
+            new_files[f"bedrock/{name}"] = before, after
+
+# The installer has the shared functions in it too. Bedrock's makefile leaves
+# out the lines with "pipefail".
+if "bedrock/share/common-code" in new_files:
+    before, after = (b"".join(l for l in text.splitlines(True) if b"pipefail" not in l) for text in new_files["bedrock/share/common-code"])
+    assert script.count(before) == 1, "the installer doesn't have Bedrock's shared functions as released"
+    script = script.replace(before, after)
+
+new, swapped = io.BytesIO(), set()
 with tarfile.open(fileobj=io.BytesIO(old)) as a, tarfile.open(fileobj=new, mode="w", format=tarfile.GNU_FORMAT) as b:
     for entry in a:
         data = a.extractfile(entry) if entry.isreg() else None
-        if entry.name == "bedrock/libexec/etcfs":
-            data = open(etcfs, "rb")
-            entry.size = len(data.read())
-            data.seek(0)
-            swapped += 1
+        if entry.name in new_files:
+            before, after = new_files[entry.name]
+            assert before in (None, data.read()), f"{entry.name} isn't what this patches"
+            assert entry.name not in swapped, f"{entry.name} is in there twice"
+            entry.size, data = len(after), io.BytesIO(after)
+            swapped.add(entry.name)
         b.addfile(entry, data)
-assert swapped == 1, "the official installer has no single etcfs"
+assert swapped == set(new_files), f"the official installer has no {set(new_files) - swapped}"
 new = new.getvalue()
 with open(output, "wb") as f:
     f.write(set_sum(script, new) + begin + gzip.compress(new, mtime=0) + b"\n" + end.lstrip(b"\n"))
