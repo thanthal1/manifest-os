@@ -5,10 +5,10 @@
 #
 # The patches are fixes that Bedrock doesn't have in a release yet; each says
 # what it waits for upstream. They touch the installer's own script or Bedrock's
-# other scripts, which are patched as they are, or one program, etcfs, which
-# serves /etc. So this builds that one, from the commit the release was made from
-# and with Bedrock's own makefile, and puts it and the patched scripts in the
-# official installer. Everything else in there stays what Bedrock released. Its
+# other scripts, which are patched as they are, or two programs: etcfs, which
+# serves /etc, and crossfs, which serves /bedrock/cross. So this builds those,
+# from the commit the release was made from and with Bedrock's own makefile, and
+# puts them and the patched scripts in the official installer. Everything else in there stays what Bedrock released. Its
 # signature no longer fits, so it is left out; the hijack doesn't look at it.
 #
 # When a Bedrock release has the fixes: bump VERSION in src/bedrock.rs, and
@@ -23,14 +23,14 @@ official="$(realpath "$1")"
 output="$(realpath -m "$2")"
 cache="$here/../cache/bedrock-src"
 
-# Bedrock 0.7.31, and the libraries its etcfs is linked with. Commits, so git
+# Bedrock 0.7.31, and the libraries those two are linked with. Commits, so git
 # itself checks what it downloads. Bedrock's makefile would take the newest.
 bedrock_commit=e08b28710a20eb1aa0cab47469f762624d99c459
 libfuse_commit=2a6da8cb338b1718e899240d1d43d52e311e504a # 3.18.1
 musl_commit=0784374d561435f7c787a555aeab8ede699ed298    # 1.2.5
 
 for tool in git patch gcc make meson ninja python; do
-    command -v "$tool" >/dev/null || { echo "building Bedrock's etcfs needs $tool" >&2; exit 1; }
+    command -v "$tool" >/dev/null || { echo "building Bedrock's programs needs $tool" >&2; exit 1; }
 done
 
 # fetch NAME URL COMMIT: that commit, in the cache.
@@ -56,9 +56,9 @@ cd "$work/bedrock"
 cp -r src/slash-bedrock "$work/released"
 for patch in "$here"/*.patch; do
     [[ -e $patch ]] || continue
-    outside="$(git apply --numstat "$patch" | cut -f3 | grep -Ev '^src/(etcfs/|installer/installer\.sh$|slash-bedrock/(libexec|share)/)' || true)"
+    outside="$(git apply --numstat "$patch" | cut -f3 | grep -Ev '^src/(etcfs/|crossfs/|installer/installer\.sh$|slash-bedrock/(libexec|share)/)' || true)"
     if [[ -n $outside ]]; then
-        echo "$(basename "$patch") changes $outside, and this only rebuilds etcfs and patches scripts" >&2
+        echo "$(basename "$patch") changes $outside, and this only rebuilds etcfs and crossfs and patches scripts" >&2
         exit 1
     fi
     git apply "$patch"
@@ -72,14 +72,14 @@ done
 arch="$(./detect_arch.sh)"
 arch="${arch%%$'\n'*}"
 log="$work/build.log"
-build() { make "$@" CFLAGS=-O2 >>"$log" 2>&1 || { tail -n 40 "$log" >&2; echo "building Bedrock's etcfs failed" >&2; exit 1; }; }
+build() { make "$@" CFLAGS=-O2 >>"$log" 2>&1 || { tail -n 40 "$log" >&2; echo "building Bedrock's programs failed" >&2; exit 1; }; }
 build builddir
 cp -r /usr/include/{linux,asm,asm-generic} "build/$arch/support/include/"
 mkdir -p vendor/linux_headers
 touch vendor/linux_headers/.success_fetching_source
 touch "build/$arch/completed/linux_headers"
-MAKEFLAGS="-j$(nproc)" build etcfs
-strip "build/$arch/bedrock/libexec/etcfs"
+MAKEFLAGS="-j$(nproc)" build etcfs crossfs
+strip "build/$arch/bedrock/libexec/"{etcfs,crossfs}
 
 # The release's script has Bedrock's shared functions in front, so the same lines
 # are further down in it.
@@ -89,11 +89,11 @@ for patch in "$here"/*.patch; do
     patch --quiet --fuzz=0 --no-backup-if-mismatch "$work/script.sh" "$patch"
 done
 
-python - "$official" "$work/script.sh" "build/$arch/bedrock/libexec/etcfs" "$work/released" src/slash-bedrock "$work/installer.sh" <<'PY'
+python - "$official" "$work/script.sh" "build/$arch/bedrock/libexec" "$work/released" src/slash-bedrock "$work/installer.sh" <<'PY'
 import gzip, hashlib, io, re, sys, tarfile
 from pathlib import Path
 
-official, patched, etcfs, released, scripts, output = sys.argv[1:]
+official, patched, programs, released, scripts, output = sys.argv[1:]
 begin, end = b"\n-----BEGIN TARBALL-----\n", b"\n-----END TARBALL-----\n"
 script, rest = open(official, "rb").read().split(begin, 1)
 packed = rest.rsplit(end, 1)[0]
@@ -110,8 +110,8 @@ assert set_sum(script, old) == script, "the official installer's files don't mat
 
 script = open(patched, "rb").read().removesuffix(b"\n")
 
-# What to put in place of what's there: etcfs, and the scripts a patch changed.
-new_files = {"bedrock/libexec/etcfs": (None, Path(etcfs).read_bytes())}
+# What to put in place of what's there: the two programs, and the scripts a patch changed.
+new_files = {f"bedrock/libexec/{name}": (None, (Path(programs) / name).read_bytes()) for name in ("etcfs", "crossfs")}
 for path in Path(released).rglob("*"):
     name = path.relative_to(released)
     if path.is_file() and not path.is_symlink():

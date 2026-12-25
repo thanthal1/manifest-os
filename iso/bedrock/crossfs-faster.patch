@@ -1,0 +1,771 @@
+crossfs: read shared files up to ten times faster
+
+What one distro has for another goes through crossfs: fonts, icons, menu
+entries, man pages, completions. Measured in a VM with two strata, before and
+after: a 630 kB font 303 and 32 us, a menu entry 48 and 12 us, all fonts (141 MB)
+a second time 136 and 39 ms, `ls -l` of all programs 52 and 15 ms, all icons with
+their sizes 160 and 75 ms.
+
+- read() looked the file up and opened it again for each piece. Now it uses the
+  file that was opened.
+- What Linux had cached of a file was dropped each time it was opened. It's kept
+  now if the file is the same one: device, inode, size, times and stratum. If
+  another one was at the path while it was open, nothing is kept until both are
+  closed, and reads work as they did.
+- Listing a directory looked at each file, and didn't pass on what it saw, so
+  Linux asked for each again. Now it's passed on.
+- Every request found out which stratum the caller is in, which few depend on.
+
+A listing and the contents of all 33218 files are the same as before, as root
+and as a user. Not sent upstream yet.
+
+diff --git a/src/crossfs/crossfs.c b/src/crossfs/crossfs.c
+index 6dd22e4..7f66ea5 100644
+--- a/src/crossfs/crossfs.c
++++ b/src/crossfs/crossfs.c
+@@ -80,6 +80,8 @@
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <sys/fsuid.h>
++#include <sys/resource.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <linux/openat2.h>
+ #include <asm-generic/unistd.h>	/* __NR_openat2 */
+@@ -202,9 +204,7 @@
+ #define FS_IMP_SETUP(lock_type)                                              \
+ 	int rv;                                                              \
+ 	set_caller_fsid();                                                   \
+-	if ((rv = set_local_stratum()) < 0) {                                \
+-		return rv;                                                   \
+-	}                                                                    \
++	local_stratum_known = 0;                                             \
+ 	if (lock_type == CFG_RDLOCK) {                                       \
+ 		pthread_rwlock_rdlock(&cfg_lock);                            \
+ 	} else {                                                             \
+@@ -213,7 +213,9 @@
+ 
+ #define FS_IMP_RETURN(rv)                                                    \
+ 	pthread_rwlock_unlock(&cfg_lock);                                    \
+-	close(local_stratum.root_fd);                                        \
++	if (local_stratum_known && local_stratum.root_fd >= 0) {             \
++		close(local_stratum.root_fd);                                \
++	}                                                                    \
+ 	return rv;
+ 
+ /*
+@@ -407,6 +409,11 @@ struct cfg_entry {
+  */
+ struct h_str {
+ 	UT_hash_handle hh;
++	/*
++	 * If the string is the name of a file whose attributes are known, those.
++	 */
++	int has_stat;
++	struct stat stbuf;
+ 	char str[];
+ };
+ 
+@@ -428,12 +435,22 @@ struct h_kv {
+ static struct cfg_entry *cfgs = NULL;
+ static size_t cfg_cnt = 0;
+ static size_t cfg_alloc = 0;
++/*
++ * Number of times the configuration changed.
++ */
++static uint64_t cfg_generation = 0;
+ 
+ /*
+  * Per-thread information about calling process' stratum.
+  */
+ static __thread char local_stratum_name[PATH_MAX];
+ static __thread struct stratum local_stratum;
++/*
++ * Most requests do not depend on the calling process' stratum, and finding it
++ * out takes several system calls.  Thus, it is only populated once something
++ * calls get_local_stratum().
++ */
++static __thread int local_stratum_known;
+ 
+ /*
+  * Reference file descriptors.  Used as fixed reference points while
+@@ -573,13 +590,96 @@ static inline int pstrcmp(const char *const a, const size_t a_len, const char *b
+ 	return memcmp(a, b, a_len);
+ }
+ 
++static inline int fchroot_open(int root_fd, const char *bpath, int flags);
++
++/*
++ * Populate thread-local storage with information about calling process'
++ * stratum.
++ */
++static inline int set_local_stratum(void)
++{
++	local_stratum.name = local_stratum_name;
++	local_stratum.name[0] = '\0';
++	local_stratum.name_len = 0;
++	local_stratum.root_fd = 0;
++
++	struct fuse_context *context = fuse_get_context();
++	if (context == NULL) {
++		goto fallback_virtual;
++	}
++
++	char procroot[PATH_MAX];
++	int s = snprintf(procroot, PATH_MAX, "%d/root", context->pid);
++	if (s < 0 || s >= (int)sizeof(procroot)) {
++		goto fallback_virtual;
++	}
++
++	/*
++	 * openat2(), and consequently openat2_fchroot_open(), may refuse to
++	 * open /proc even if RESOLVE_NO_MAGIC_LINKS is unset.  From `man 2 openat`:
++	 *
++	 *     RESOLVE_IN_ROOT [...] Currently, this flag also disables
++	 *     magic-link resolution.  However, this may change in the future.
++	 *
++	 * Happily, openat() is sufficient for our needs here.
++	 */
++	local_stratum.root_fd = openat(procfs_fd, procroot, O_NONBLOCK | O_DIRECTORY);
++	if (local_stratum.root_fd < 0) {
++		goto fallback_virtual;
++	}
++
++	ssize_t len = fgetxattr(local_stratum.root_fd, STRATUM_XATTR,
++		local_stratum_name, sizeof(local_stratum_name) - 1);
++	if (len < 0) {
++		close(local_stratum.root_fd);
++		goto fallback_virtual;
++	}
++	local_stratum.name_len = len;
++	local_stratum_name[len] = '\0';
++	return 0;
++
++fallback_virtual:
++	/*
++	 * The above attempt to associate a stratum will fail on some
++	 * processes, including kernel processes and sandboxed userland
++	 * processes.
++	 *
++	 * Treat them as the virtual stratum.
++	 */
++	local_stratum.root_fd = fchroot_open(strata_root_fd, VIRTUAL_STRATUM, O_DIRECTORY);
++	if (local_stratum.root_fd < 0) {
++		return -ESRCH;
++	}
++	if (VIRTUAL_STRATUM_LEN >= sizeof(local_stratum_name)) {
++		return -ENAMETOOLONG;
++	}
++	strcpy(local_stratum_name, VIRTUAL_STRATUM);
++	local_stratum.name_len = VIRTUAL_STRATUM_LEN;
++	return 0;
++}
++
++/*
++ * The calling process' stratum.  If it cannot be determined, its root_fd is
++ * negative and everything looked up in it fails with EBADF.
++ */
++static inline struct stratum *get_local_stratum(void)
++{
++	if (!local_stratum_known) {
++		if (set_local_stratum() < 0) {
++			local_stratum.root_fd = -1;
++		}
++		local_stratum_known = 1;
++	}
++	return &local_stratum;
++}
++
+ /*
+  * Dereference a back_entry's alias.
+  */
+ static inline struct stratum *deref(struct back_entry *back)
+ {
+ 	if (back->local) {
+-		return &local_stratum;
++		return get_local_stratum();
+ 	} else {
+ 		return &back->alias;
+ 	}
+@@ -651,7 +751,7 @@ static inline char *calc_bpath(struct cfg_entry *cfg, struct back_entry *back,
+ /*
+  * Insert a string into a hash table.
+  */
+-static inline int insert_h_str(struct h_str **strs, char *str, size_t str_len)
++static inline int insert_h_str(struct h_str **strs, char *str, size_t str_len, const struct stat *stbuf)
+ {
+ 	struct h_str *e = NULL;
+ 
+@@ -668,6 +768,10 @@ static inline int insert_h_str(struct h_str **strs, char *str, size_t str_len)
+ 		return -ENOMEM;
+ 	}
+ 
++	e->has_stat = stbuf != NULL;
++	if (stbuf != NULL) {
++		e->stbuf = *stbuf;
++	}
+ 	memcpy(e->str, str, str_len + 1);
+ 
+ 	HASH_ADD_KEYPTR(hh, *strs, e->str, str_len, e);
+@@ -915,7 +1019,7 @@ static inline int fchroot_filldir(int root_fd, const char *const bpath, struct h
+ 				if (stat(dir->d_name, &stbuf) < 0) {
+ 					continue;
+ 				}
+-				rv |= insert_h_str(&files, dir->d_name, len);
++				rv |= insert_h_str(&files, dir->d_name, len, &stbuf);
+ 			}
+ 			closedir(d);
+ 		} else if (errno != ENOENT) {
+@@ -954,7 +1058,8 @@ static inline int stat_first_bpath(struct cfg_entry *cfg, const char *ipath, siz
+  * Perform a open() against every bpath and return after the first non-ENOENT
+  * hit.
+  */
+-static inline int open_first_bpath(struct cfg_entry *entry, const char *ipath, size_t ipath_len, int flags)
++static inline int open_first_bpath(struct cfg_entry *entry, const char *ipath, size_t ipath_len, int flags,
++	struct back_entry **back)
+ {
+ 	int rv = -ENOENT;
+ 	for (size_t i = 0; i < entry->back_cnt; i++) {
+@@ -966,6 +1071,9 @@ static inline int open_first_bpath(struct cfg_entry *entry, const char *ipath, s
+ 		}
+ 
+ 		rv = fchroot_open(deref(&entry->back[i])->root_fd, bpath, flags);
++		if (rv >= 0 && back != NULL) {
++			*back = &entry->back[i];
++		}
+ 		if (rv >= 0 || errno != ENOENT) {
+ 			break;
+ 		}
+@@ -1530,7 +1638,7 @@ static inline int virt_filldir(const char *ipath, size_t ipath_len, struct h_str
+ 			memcpy(tmp, cfgs[i].cpath + ipath_len + 1, slash - cfgs[i].cpath);
+ 			size_t len = slash - cfgs[i].cpath - ipath_len - 1;
+ 			tmp[len] = '\0';
+-			rv |= insert_h_str(&files, tmp, len);
++			rv |= insert_h_str(&files, tmp, len, NULL);
+ 			continue;
+ 		}
+ 
+@@ -1542,7 +1650,7 @@ static inline int virt_filldir(const char *ipath, size_t ipath_len, struct h_str
+ 			struct stat stbuf;
+ 			if (fchroot_stat(deref(&cfgs[i].back[j])->root_fd, cfgs[i].back[j].lpath, &stbuf) >= 0) {
+ 				size_t len = strlen(cfgs[i].cpath + ipath_len + 1);
+-				rv |= insert_h_str(&files, cfgs[i].cpath + ipath_len + 1, len);
++				rv |= insert_h_str(&files, cfgs[i].cpath + ipath_len + 1, len, NULL);
+ 				break;
+ 			}
+ 		}
+@@ -1552,69 +1660,46 @@ static inline int virt_filldir(const char *ipath, size_t ipath_len, struct h_str
+ }
+ 
+ /*
+- * Populate thread-local storage with information about calling process'
+- * stratum.
++ * Returns non-zero if the file at ipath is one which FILTER_FONT merges.
+  */
+-static inline int set_local_stratum(void)
++static inline int is_merged_font_file(const char *name, size_t name_len)
+ {
+-	local_stratum.name = local_stratum_name;
+-	local_stratum.name[0] = '\0';
+-	local_stratum.name_len = 0;
+-	local_stratum.root_fd = 0;
+-
+-	struct fuse_context *context = fuse_get_context();
+-	if (context == NULL) {
+-		goto fallback_virtual;
+-	}
++	return pstrcmp(name, name_len, FONTS_DIR, FONTS_DIR_LEN) == 0
++		|| pstrcmp(name, name_len, FONTS_ALIAS, FONTS_ALIAS_LEN) == 0;
++}
+ 
+-	char procroot[PATH_MAX];
+-	int s = snprintf(procroot, PATH_MAX, "%d/root", context->pid);
+-	if (s < 0 || s >= (int)sizeof(procroot)) {
+-		goto fallback_virtual;
++/*
++ * Present a backing executable's attributes as those of the bouncer.
++ */
++static inline void filter_stat_bin(struct stat *stbuf)
++{
++	if (S_ISDIR(stbuf->st_mode)) {
++		return;
+ 	}
+-
++	stbuf->st_size = bouncer_size;
+ 	/*
+-	 * openat2(), and consequently openat2_fchroot_open(), may refuse to
+-	 * open /proc even if RESOLVE_NO_MAGIC_LINKS is unset.  From `man 2 openat`:
+-	 *
+-	 *     RESOLVE_IN_ROOT [...] Currently, this flag also disables
+-	 *     magic-link resolution.  However, this may change in the future.
++	 * The bouncer needs to permissions to read itself in order to check
++	 * its xattrs to know where to redirect.
+ 	 *
+-	 * Happily, openat() is sufficient for our needs here.
++	 * Note this is only changing the bouncer's permissions, not that of
++	 * the underlying file, and thus is not exposing anything sensitive.
++	 * Bouncer is world-readable anyways at BOUNCER_PATH.
+ 	 */
+-	local_stratum.root_fd = openat(procfs_fd, procroot, O_NONBLOCK | O_DIRECTORY);
+-	if (local_stratum.root_fd < 0) {
+-		goto fallback_virtual;
+-	}
+-
+-	ssize_t len = fgetxattr(local_stratum.root_fd, STRATUM_XATTR,
+-		local_stratum_name, sizeof(local_stratum_name) - 1);
+-	if (len < 0) {
+-		close(local_stratum.root_fd);
+-		goto fallback_virtual;
+-	}
+-	local_stratum.name_len = len;
+-	local_stratum_name[len] = '\0';
+-	return 0;
++	stbuf->st_mode |= S_IRUSR | S_IRGRP | S_IROTH;
++}
+ 
+-fallback_virtual:
+-	/*
+-	 * The above attempt to associate a stratum will fail on some
+-	 * processes, including kernel processes and sandboxed userland
+-	 * processes.
+-	 *
+-	 * Treat them as the virtual stratum.
+-	 */
+-	local_stratum.root_fd = fchroot_open(strata_root_fd, VIRTUAL_STRATUM, O_DIRECTORY);
+-	if (local_stratum.root_fd < 0) {
+-		return -ESRCH;
+-	}
+-	if (VIRTUAL_STRATUM_LEN >= sizeof(local_stratum_name)) {
+-		return -ENAMETOOLONG;
+-	}
+-	strcpy(local_stratum_name, VIRTUAL_STRATUM);
+-	local_stratum.name_len = VIRTUAL_STRATUM_LEN;
+-	return 0;
++/*
++ * Remove setuid/setgid properties and write properties.
++ *
++ * setuid/setgid is a possible attack vector, and doesn't actually benefit us
++ * as an underlying executable to which we're redirecting will retain that
++ * property.
++ *
++ * Baring CFG_PATH, this filesystem is read-only.
++ */
++static inline void filter_stat_mode(struct stat *stbuf)
++{
++	stbuf->st_mode &= ~(S_ISUID | S_ISGID | S_ISVTX | S_IWUSR | S_IWGRP | S_IWOTH);
+ }
+ 
+ static inline int getattr_back(struct cfg_entry *cfg, const char *ipath, size_t ipath_len, struct stat *stbuf)
+@@ -1627,19 +1712,7 @@ static inline int getattr_back(struct cfg_entry *cfg, const char *ipath, size_t
+ 	switch (cfg->filter) {
+ 	case FILTER_BIN:
+ 	case FILTER_BIN_RESTRICT:
+-		if (!S_ISDIR(stbuf->st_mode)) {
+-			stbuf->st_size = bouncer_size;
+-			/*
+-			 * The bouncer needs to permissions to read itself in
+-			 * order to check its xattrs to know where to redirect.
+-			 *
+-			 * Note this is only changing the bouncer's
+-			 * permissions, not that of the underlying file, and
+-			 * thus is not exposing anything sensitive.  Bouncer is
+-			 * world-readable anyways at BOUNCER_PATH.
+-			 */
+-			stbuf->st_mode |= S_IRUSR | S_IRGRP | S_IROTH;
+-		}
++		filter_stat_bin(stbuf);
+ 		break;
+ 
+ 	case FILTER_INI:
+@@ -1751,16 +1824,7 @@ static inline int getattr_back(struct cfg_entry *cfg, const char *ipath, size_t
+ 		break;
+ 	}
+ 
+-	/*
+-	 * Remove setuid/setgid properties and write properties.
+-	 *
+-	 * setuid/setgid is a possible attack vector, and doesn't actually
+-	 * benefit us as an underlying executable to which we're redirecting
+-	 * will retain that property.
+-	 *
+-	 * Baring CFG_PATH, this filesystem is read-only.
+-	 */
+-	stbuf->st_mode &= ~(S_ISUID | S_ISGID | S_ISVTX | S_IWUSR | S_IWGRP | S_IWOTH);
++	filter_stat_mode(stbuf);
+ 
+ 	return rv;
+ }
+@@ -1791,7 +1855,7 @@ static int m_getattr(const char *ipath, struct stat *stbuf, struct fuse_file_inf
+ 
+ 	case CLASS_LOCAL:
+ 		*stbuf = local_stat;
+-		stbuf->st_size = local_stratum.name_len;
++		stbuf->st_size = get_local_stratum()->name_len;
+ 		break;
+ 
+ 	case CLASS_ENOENT:
+@@ -1818,11 +1882,12 @@ static int m_readlink(const char *ipath, char *buf, size_t size)
+ 		break;
+ 
+ 	case CLASS_LOCAL:
+-		if (STRATA_ROOT_LEN + local_stratum.name_len >= size) {
+-			return -ENAMETOOLONG;
++		if (STRATA_ROOT_LEN + get_local_stratum()->name_len >= size) {
++			rv = -ENAMETOOLONG;
+ 		} else {
+ 			strcpy(buf, STRATA_ROOT);
+-			strcat(buf, local_stratum.name);
++			strcat(buf, get_local_stratum()->name);
++			rv = 0;
+ 		}
+ 		break;
+ 
+@@ -1840,16 +1905,15 @@ static int m_readdir(const char *ipath, void *buf, fuse_fill_dir_t filler,
+ {
+ 	(void)offset;
+ 	(void)fi;
+-	(void)flags;
+ 
+ 	FS_IMP_SETUP(CFG_RDLOCK);
+ 
+ 	struct h_str *files = NULL;
+-	rv |= insert_h_str(&files, ".", 1);
+-	rv |= insert_h_str(&files, "..", 2);
++	rv |= insert_h_str(&files, ".", 1, NULL);
++	rv |= insert_h_str(&files, "..", 2, NULL);
+ 
+ 	size_t ipath_len = strlen(ipath);
+-	struct cfg_entry *cfg;
++	struct cfg_entry *cfg = NULL;
+ 	switch (classify_ipath(ipath, ipath_len, &cfg)) {
+ 	case CLASS_BACK:
+ 		rv |= filldir_all_bpath(cfg, ipath, ipath_len, files);
+@@ -1857,8 +1921,8 @@ static int m_readdir(const char *ipath, void *buf, fuse_fill_dir_t filler,
+ 		break;
+ 
+ 	case CLASS_ROOT:
+-		rv |= insert_h_str(&files, CFG_NAME, CFG_NAME_LEN);
+-		rv |= insert_h_str(&files, LOCAL_ALIAS_NAME, LOCAL_ALIAS_NAME_LEN);
++		rv |= insert_h_str(&files, CFG_NAME, CFG_NAME_LEN, NULL);
++		rv |= insert_h_str(&files, LOCAL_ALIAS_NAME, LOCAL_ALIAS_NAME_LEN, NULL);
+ 		ipath_len = 0;
+ 		/* fallthrough */
+ 	case CLASS_VDIR:
+@@ -1876,8 +1940,33 @@ static int m_readdir(const char *ipath, void *buf, fuse_fill_dir_t filler,
+ 	struct h_str *file = NULL;
+ 	struct h_str *tmp = NULL;
+ 	HASH_ITER(hh, files, file, tmp) {
++		/*
++		 * If the attributes m_getattr() would return are already
++		 * known, provide them as well.  This saves a request per file
++		 * from whatever looks at the files next.
++		 */
++		int plus = (flags & FUSE_READDIR_PLUS) && file->has_stat;
++		if (plus) {
++			switch (cfg->filter) {
++			case FILTER_BIN:
++			case FILTER_BIN_RESTRICT:
++				filter_stat_bin(&file->stbuf);
++				break;
++			case FILTER_INI:
++				/* Size depends on contents */
++				plus = !S_ISREG(file->stbuf.st_mode);
++				break;
++			case FILTER_FONT:
++				plus = !is_merged_font_file(file->str, strlen(file->str));
++				break;
++			case FILTER_PASS:
++			default:
++				break;
++			}
++			filter_stat_mode(&file->stbuf);
++		}
+ 		if (rv == 0) {
+-			filler(buf, file->str, NULL, 0, 0);
++			filler(buf, file->str, plus ? &file->stbuf : NULL, 0, plus ? FUSE_FILL_DIR_PLUS : 0);
+ 		}
+ #ifndef __clang_analyzer__
+ 		/*
+@@ -1892,6 +1981,169 @@ static int m_readdir(const char *ipath, void *buf, fuse_fill_dir_t filler,
+ 	FS_IMP_RETURN(rv);
+ }
+ 
++/*
++ * What a file's contents depend on.  If this is the same, so are they.
++ */
++struct identity {
++	dev_t dev;
++	ino_t ino;
++	off_t size;
++	struct timespec mtime;
++	struct timespec ctime;
++	/*
++	 * FILTER_INI adds the stratum's name, and a new configuration may
++	 * change the filter.
++	 */
++	uint64_t stratum;
++	uint64_t cfg_generation;
++};
++
++/*
++ * Linux may keep what it cached of a file from when it was open before only if
++ * the contents are still the same.  This tracks that per path.
++ *
++ * If different files were open at one path at the same time, such as during a
++ * package upgrade, the cache may have parts of either.  Then nothing is kept
++ * until all of them are closed.  Until then they are also all read from what is
++ * at the path now, so that what is read for the older ones, which goes in the
++ * same cache, does not end up in the newer ones.
++ *
++ * Several paths may share a slot, but only one at a time.  A path which finds
++ * its slot in use does without the cache.
++ */
++struct slot {
++	char *ipath;
++	struct identity identity;
++	size_t open_cnt;
++	int mixed;
++};
++
++static struct slot slots[4096];
++static pthread_mutex_t slots_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/*
++ * An open file, as stored in fuse_file_info's fh.
++ */
++struct handle {
++	/*
++	 * The backing file if read() returns its contents as they are,
++	 * otherwise negative.
++	 */
++	int fd;
++	struct slot *slot;
++};
++
++/*
++ * Do not keep backing files open if that leaves few file descriptors for
++ * everything else.
++ */
++static int max_kept_fd = 512;
++
++static inline uint64_t hash_str(const char *str)
++{
++	/* FNV-1a */
++	uint64_t hash = 0xcbf29ce484222325;
++	for (; *str != '\0'; str++) {
++		hash = (hash ^ (unsigned char)*str) * 0x100000001b3;
++	}
++	return hash;
++}
++
++static inline int is_same_identity(const struct identity *a, const struct identity *b)
++{
++	return a->dev == b->dev && a->ino == b->ino && a->size == b->size
++		&& a->mtime.tv_sec == b->mtime.tv_sec && a->mtime.tv_nsec == b->mtime.tv_nsec
++		&& a->ctime.tv_sec == b->ctime.tv_sec && a->ctime.tv_nsec == b->ctime.tv_nsec
++		&& a->stratum == b->stratum && a->cfg_generation == b->cfg_generation;
++}
++
++/*
++ * Note that ipath is being opened.  Sets keep to whether what Linux has cached
++ * of it is still right.  Returns whether the slot is this path's.
++ */
++static inline int slot_open(const char *ipath, const struct identity *identity, struct slot **slot, int *keep)
++{
++	int ours = 1;
++	*keep = 0;
++	struct slot *s = &slots[hash_str(ipath) % ARRAY_LEN(slots)];
++
++	pthread_mutex_lock(&slots_lock);
++	if (s->ipath != NULL && strcmp(s->ipath, ipath) == 0) {
++		if (!is_same_identity(&s->identity, identity)) {
++			s->identity = *identity;
++			__atomic_store_n(&s->mixed, s->open_cnt > 0, __ATOMIC_SEQ_CST);
++		} else {
++			*keep = !s->mixed;
++		}
++	} else if (s->open_cnt == 0) {
++		free(s->ipath);
++		s->ipath = strdup(ipath);
++		s->identity = *identity;
++		s->mixed = 0;
++		ours = s->ipath != NULL;
++	} else {
++		ours = 0;
++	}
++	s->open_cnt++;
++	pthread_mutex_unlock(&slots_lock);
++
++	*slot = s;
++	return ours;
++}
++
++static inline void slot_close(struct slot *s)
++{
++	pthread_mutex_lock(&slots_lock);
++	s->open_cnt--;
++	if (s->open_cnt == 0 && s->mixed) {
++		free(s->ipath);
++		s->ipath = NULL;
++		s->mixed = 0;
++	}
++	pthread_mutex_unlock(&slots_lock);
++}
++
++/*
++ * Given the backing file an open() found, set up what later requests for the
++ * open file use.  Takes care of closing fd.
++ *
++ * Everything here is optional.  Without it, read() looks the file up again.
++ */
++static inline void open_handle(struct cfg_entry *cfg, struct back_entry *back, const char *ipath, int fd,
++	struct fuse_file_info *fi)
++{
++	struct handle *handle = NULL;
++	struct stat stbuf;
++	const char *name = strrchr(ipath, '/');
++	if ((cfg->filter == FILTER_FONT && name != NULL && is_merged_font_file(name + 1, strlen(name + 1)))
++		|| fstat(fd, &stbuf) < 0 || !S_ISREG(stbuf.st_mode)
++		|| (handle = malloc(sizeof(*handle))) == NULL) {
++		close(fd);
++		return;
++	}
++
++	struct identity identity = {
++		.dev = stbuf.st_dev,
++		.ino = stbuf.st_ino,
++		.size = stbuf.st_size,
++		.mtime = stbuf.st_mtim,
++		.ctime = stbuf.st_ctim,
++		.stratum = hash_str(deref(back)->name),
++		.cfg_generation = cfg_generation,
++	};
++	int keep;
++	int ours = slot_open(ipath, &identity, &handle->slot, &keep);
++	fi->keep_cache = keep;
++
++	if (ours && (cfg->filter == FILTER_PASS || cfg->filter == FILTER_FONT) && fd <= max_kept_fd) {
++		handle->fd = fd;
++	} else {
++		handle->fd = -1;
++		close(fd);
++	}
++	fi->fh = (uintptr_t) handle;
++}
++
+ static int m_open(const char *ipath, struct fuse_file_info *fi)
+ {
+ 	FS_IMP_SETUP(CFG_RDLOCK);
+@@ -1901,10 +2153,8 @@ static int m_open(const char *ipath, struct fuse_file_info *fi)
+ 	switch (classify_ipath(ipath, ipath_len, &cfg)) {
+ 	case CLASS_BACK:
+ 		;
+-		int fd = open_first_bpath(cfg, ipath, ipath_len, fi->flags);
+-		if (fd >= 0) {
+-			close(fd);
+-		}
++		struct back_entry *back;
++		int fd = open_first_bpath(cfg, ipath, ipath_len, fi->flags, &back);
+ 		/*
+ 		 * The bouncer needs to permissions to read itself in order to
+ 		 * check its xattrs to know where to redirect.
+@@ -1921,8 +2171,10 @@ static int m_open(const char *ipath, struct fuse_file_info *fi)
+ 		} else if (fd < 0) {
+ 			rv = -errno;
+ 		} else if ((fi->flags & 3) != O_RDONLY) {
++			close(fd);
+ 			rv = -EROFS;
+ 		} else {
++			open_handle(cfg, back, ipath, fd, fi);
+ 			rv = 0;
+ 		}
+ 		break;
+@@ -1955,15 +2207,33 @@ static int m_open(const char *ipath, struct fuse_file_info *fi)
+ 	FS_IMP_RETURN(rv);
+ }
+ 
++static int m_release(const char *ipath, struct fuse_file_info *fi)
++{
++	(void)ipath;
++
++	struct handle *handle = (struct handle *)(uintptr_t) fi->fh;
++	if (handle != NULL) {
++		if (handle->fd >= 0) {
++			close(handle->fd);
++		}
++		slot_close(handle->slot);
++		free(handle);
++	}
++	return 0;
++}
++
+ static inline int read_pass(struct cfg_entry *cfg, const char *const ipath,
+ 	size_t ipath_len, char *buf, size_t size, off_t offset)
+ {
+ 	int rv;
+-	int fd = open_first_bpath(cfg, ipath, ipath_len, O_RDONLY);
++	int fd = open_first_bpath(cfg, ipath, ipath_len, O_RDONLY, NULL);
+ 	if (fd < 0) {
+ 		rv = -errno;
+ 	} else {
+ 		rv = pread(fd, buf, size, offset);
++		if (rv < 0) {
++			rv = -errno;
++		}
+ 		close(fd);
+ 	}
+ 	return rv;
+@@ -2122,7 +2392,11 @@ static inline int read_back(struct cfg_entry *cfg, const char *ipath, size_t
+ 
+ static int m_read(const char *ipath, char *buf, size_t size, off_t offset, struct fuse_file_info *fi)
+ {
+-	(void)fi;
++	struct handle *handle = (struct handle *)(uintptr_t) fi->fh;
++	if (handle != NULL && handle->fd >= 0 && !__atomic_load_n(&handle->slot->mixed, __ATOMIC_SEQ_CST)) {
++		ssize_t len = pread(handle->fd, buf, size, offset);
++		return len < 0 ? -errno : len;
++	}
+ 
+ 	FS_IMP_SETUP(CFG_RDLOCK);
+ 
+@@ -2179,6 +2453,8 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
+ 	 * This must be behind a WRLOCK to ensure sequential writes are
+ 	 * properly grouped and ordered.
+ 	 */
++	cfg_generation++;
++
+ 	static char nbuf[PIPE_BUF * 2 + 1];
+ 	static char nbuf_len;
+ 	static int nbuf_continuation = 0;
+@@ -2223,7 +2499,7 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
+ 
+ static int m_getxattr(const char *ipath, const char *name, char *value, size_t size)
+ {
+-	FS_IMP_SETUP(CFG_WRLOCK);
++	FS_IMP_SETUP(CFG_RDLOCK);
+ 
+ 	size_t name_len = strlen(name);
+ 	char *target;
+@@ -2324,6 +2600,7 @@ static struct fuse_operations m_oper = {
+ 	.readdir = m_readdir,
+ 	.open = m_open,
+ 	.read = m_read,
++	.release = m_release,
+ 	.write = m_write,
+ 	.getxattr = m_getxattr,
+ 	.destroy = m_destroy,
+@@ -2368,6 +2645,14 @@ int main(int argc, char *argv[])
+ 		openat2_available = 1;
+ 	}
+ 
++	/*
++	 * Files are kept open while they are in use.  Make room for that.
++	 */
++	struct rlimit limit = { 65536, 65536 };
++	if (setrlimit(RLIMIT_NOFILE, &limit) >= 0 || getrlimit(RLIMIT_NOFILE, &limit) >= 0) {
++		max_kept_fd = (limit.rlim_cur > 65536 ? 65536 : limit.rlim_cur) / 2;
++	}
++
+ 	/*
+ 	 * Initialize mutexes
+ 	 */
