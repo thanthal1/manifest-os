@@ -353,7 +353,10 @@ pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: 
     // which just after formatting can still show what was there before.
     let fstype = storage.kind().fstype();
     let btrfs = storage.kind() == Filesystem::Btrfs;
-    let options = if btrfs { "compress=zstd:1" } else { "defaults" };
+    // Restore points share what's on the disk until it changes, and by default a
+    // file changes when it's read: btrfs notes when. Reading Arch's files once
+    // after one wrote 90 MB. With `noatime` it's 5.
+    let options = if btrfs { "noatime,compress=zstd:1" } else { "defaults" };
     // `/home` is a subvolume too, unless it has a partition.
     let home_inside = btrfs && storage.root_gb.is_none();
     for (role, dev) in devices.iter().filter(|(r, _)| *r == Role::Root).chain(devices.iter().filter(|(r, _)| *r != Role::Root)) {

@@ -1,8 +1,10 @@
 brl: do less one after the other when starting up
 
 Bedrock's part of starting up took 0.94 s with start-and-login-faster.patch, and
-takes 0.53 s with this (three strata, in a VM). `brl apply` went from 300 to
-115 ms, and repairing a stratum from 200 to 80.
+takes 0.52 s with this (three strata, in a VM). `brl apply` went from 300 to
+115 ms, repairing all strata from 410 to 140, and `brl status` from 410 to 70.
+bedrock-fix-mounts.service, which does the repairing again while systemd starts,
+takes 0.24 s instead of 0.53.
 
 - Each look into bedrock.conf went through all of it. Now it's a `case`, which is
   the fastest look-up a shell has.
@@ -10,13 +12,16 @@ takes 0.53 s with this (three strata, in a VM). `brl apply` went from 300 to
   configured at the same time, and pmm lists its files meanwhile.
 - Enabling a stratum entered the one with init for each of 40 mount commands. Now
   it does so twice.
-- The state of a mount came from ten programs, and comes from three.
+- The state of each mount came from ten programs. Now one look tells of all of a
+  stratum's. What isn't mounted isn't unmounted first.
+- Repairing several strata configured crossfs again after each.
 - The list of init systems was made twice, and LVM looked for volume groups twice.
 - Shell functions that are used often set a variable instead of starting a
   subshell.
 
 The mounts, configuration and login environments are the same after starting,
-`brl apply`, and disabling and enabling a stratum.
+`brl apply`, disabling and enabling a stratum, and repairing one with ten mounts
+taken away or replaced.
 
 Goes on top of start-login-without-subshells.patch. Not sent upstream yet.
 
@@ -255,10 +260,88 @@ index 2405f58..c211380 100755
  	(
  		drop_lock
 diff --git a/src/slash-bedrock/libexec/brl-repair b/src/slash-bedrock/libexec/brl-repair
-index 0ae6b55..37c70d8 100755
+index 0ae6b55..4fb61cf 100755
 --- a/src/slash-bedrock/libexec/brl-repair
 +++ b/src/slash-bedrock/libexec/brl-repair
-@@ -121,8 +121,6 @@ ensure_mnt() {
+@@ -47,15 +47,15 @@ ${color_norm}"
+ }
+ 
+ ensure_mnt() {
++	# The callers set ${root}
+ 	stratum="${1}"
+-	root="$(stratum_root --empty "${stratum}")"
+ 	br_root="/bedrock/strata/bedrock"
+ 	mnt="${2}"
+ 	tgt_type="${3}"
+ 	tgt_share="${4}"
+ 	tgt_cmd="${5}"
+ 
+-	details="$(mount_details "${stratum}" "${mnt}")"
++	find_mount_details "${stratum}" "${mnt}"
+ 	type="${details%%:*}"
+ 	shared="${details##*:}"
+ 	global="${details#*:}"
+@@ -67,6 +67,7 @@ ensure_mnt() {
+ 			abort "Cannot repair \"$stratum\" with --new strategy due to problematic mount at \"${mnt}\""
+ 		fi
+ 		umount_r --init "${root}${mnt}"
++		changed_mounts="${changed_mounts} ${root}${mnt}"
+ 		type="missing"
+ 		shared=false
+ 	fi
+@@ -77,6 +78,7 @@ ensure_mnt() {
+ 			abort "Cannot repair \"$stratum\" with --new strategy due to problematic mount at \"${mnt}\""
+ 		fi
+ 		umount_r --init "${root}${mnt}"
++		changed_mounts="${changed_mounts} ${root}${mnt}"
+ 		type="missing"
+ 		shared=false
+ 	fi
+@@ -87,7 +89,10 @@ ensure_mnt() {
+ 		if [ "${strategy}" = "new" ]; then
+ 			abort "Cannot repair \"$stratum\" with --new strategy due to problematic mount at \"${mnt}\""
+ 		fi
+-		umount_r --init "${root}${mnt}"
++		if ! "${unused}"; then
++			umount_r --init "${root}${mnt}"
++			changed_mounts="${changed_mounts} ${root}${mnt}"
++		fi
+ 		type="missing"
+ 		shared=false
+ 	fi
+@@ -95,18 +100,25 @@ ensure_mnt() {
+ 	# If the stratum is not Bedrock, ensure Bedrock's equivalent is set up
+ 	# to share the subtree.  This ensures that when we create the new mount
+ 	# we share the subtree with Bedrock's mount.
+-	if ! is_bedrock "${stratum}" && "${tgt_share}"; then
+-		if ! stinit busybox mount --make-rshared "${br_root}${mnt}" 2>/dev/null; then
+-			stinit busybox mkdir -p "${br_root}${mnt}"
+-			stinit busybox mount --bind "${br_root}${mnt}" "${br_root}${mnt}"
+-			stinit busybox mount --make-rshared "${br_root}${mnt}"
++	if ! is_bedrock "${stratum}" && "${tgt_share}" && [ "${br_all_shared}" != "true" ]; then
++		if [ "${br_all_shared}" = "missing" ] ||
++			! stinit busybox mount --make-rshared "${br_root}${mnt}" 2>/dev/null; then
++			# shellcheck disable=SC2016
++			stinit busybox sh -euc '
++				mkdir -p "${1}"
++				mount --bind "${1}" "${1}"
++				mount --make-rshared "${1}"
++			' sh "${br_root}${mnt}"
+ 		fi
+ 	fi
+ 
+ 	# If no mount exists at the target location (possibly because we
+ 	# removed it above), create it.
+ 	if [ "${type}" = "missing" ]; then
+-		stinit busybox mkdir -p "${br_root}${mnt}" "${root}${mnt}"
++		if ! "${known}"; then
++			stinit busybox mkdir -p "${br_root}${mnt}" "${root}${mnt}"
++		fi
++		changed_mounts="${changed_mounts} ${root}${mnt}"
+ 		eval "${tgt_cmd}"
+ 	fi
+ 
+@@ -121,8 +133,6 @@ ensure_mnt() {
  		stinit busybox mount --make-private "${br_root}${mnt}" 2>/dev/null || true
  		stinit busybox mount --make-private "${root}${mnt}"
  	fi
@@ -267,24 +350,171 @@ index 0ae6b55..37c70d8 100755
  }
  
  repair_bedrock() {
-@@ -189,6 +187,7 @@ repair_bedrock() {
+@@ -136,6 +146,8 @@ repair_bedrock() {
+ 		set_attr "/proc/1/root/${root}" "stratum" "${stratum}"
+ 	fi
+ 
++	load_mount_details "${stratum}" /proc /etc /bedrock/run /bedrock/strata/bedrock /bedrock/cross
++
+ 	mnt="/proc"
+ 	ensure_mnt "${stratum}" "${mnt}" "proc" "true" "
+ 		stinit busybox mount -t proc proc \"${root}${mnt}\"
+@@ -189,13 +201,10 @@ repair_bedrock() {
  		)
  	"
  
 +	setup_binfmt_misc "${stratum}"
  	enforce_symlinks "${stratum}"
- 	enforce_shells
- 	enforce_id_ranges
-@@ -242,6 +241,7 @@ repair_stratum() {
+-	enforce_shells
+-	enforce_id_ranges
+-
+-	if ! "${skip_crossfs}"; then
+-		cfg_crossfs "/proc/1/root/bedrock/strata/bedrock/bedrock/cross"
+-	fi
++	need_shells="true"
++	need_id_ranges="true"
+ }
+ 
+ repair_stratum() {
+@@ -210,6 +219,9 @@ repair_stratum() {
+ 		set_attr "/proc/1/root/${root}" "stratum" "${stratum}"
+ 	fi
+ 
++	# shellcheck disable=SC2046
++	load_mount_details "${stratum}" $(cfg_values "global" "share") $(cfg_values "global" "bind") /etc
++
+ 	for mnt in $(cfg_values "global" "share"); do
+ 		ensure_mnt "${stratum}" "${mnt}" "" "true" "
+ 			stinit busybox mount --rbind \"${br_root}${mnt}\" \"${root}${mnt}\"
+@@ -242,13 +254,24 @@ repair_stratum() {
  		)
  	"
  
 +	setup_binfmt_misc "${stratum}"
  	enforce_symlinks "${stratum}"
++	need_shells="true"
++}
  
- 	enforce_shells
+-	enforce_shells
+-
+-	if ! "${skip_crossfs}"; then
++# These cover all strata.  Once is enough, however many are repaired.
++finish_repair() {
++	if "${need_shells}"; then
++		enforce_shells
++	fi
++	if "${need_id_ranges}"; then
++		enforce_id_ranges
++	fi
++	if "${need_shells}" && ! "${skip_crossfs}"; then
+ 		cfg_crossfs "/proc/1/root/bedrock/strata/bedrock/bedrock/cross"
+ 	fi
++	need_shells="false"
++	need_id_ranges="false"
+ }
+ 
+ handle_help "${@:-}"
+@@ -261,6 +284,8 @@ cfg_load
+ strategy="retain"
+ strata=""
+ skip_crossfs="false"
++need_shells="false"
++need_id_ranges="false"
+ 
+ OPTL="new,retain,clear,skip-crossfs"
+ OPTO="nrc"
+@@ -319,6 +344,7 @@ for alias in ${strata}; do
+ 		repair_bedrock "${stratum}"
+ 	else
+ 		if [ "${strategy}" = "clear" ]; then
++			finish_repair
+ 			disable_stratum "${stratum}"
+ 			drop_lock
+ 			/bedrock/libexec/brl-enable "${stratum}"
+@@ -328,5 +354,6 @@ for alias in ${strata}; do
+ 		fi
+ 	fi
+ done
++finish_repair
+ 
+ exit_success
+diff --git a/src/slash-bedrock/libexec/brl-status b/src/slash-bedrock/libexec/brl-status
+index cee5e77..1e1d911 100755
+--- a/src/slash-bedrock/libexec/brl-status
++++ b/src/slash-bedrock/libexec/brl-status
+@@ -47,15 +47,15 @@ ${color_norm}"
+ 
+ check_mnt() {
+ 	stratum="${1}"
+-	root="$(stratum_root --empty "${stratum}")"
+ 	mnt="${2}"
+ 	tgt_type="${3}"
+ 	tgt_share="${4}"
+ 
+-	details="$(mount_details "${stratum}" "${mnt}")"
+-	type="$(echo "${details}" | cut -d: -f1)"
+-	global="$(echo "${details}" | cut -d: -f2)"
+-	shared="$(echo "${details}" | cut -d: -f3)"
++	find_mount_details "${stratum}" "${mnt}"
++	type="${details%%:*}"
++	shared="${details##*:}"
++	global="${details#*:}"
++	global="${global%%:*}"
+ 
+ 	if [ "${type}" = "missing" ]; then
+ 		problem="${problem}  ${color_cmd}${mnt}${color_norm} mount point is ${color_alert}missing${color_norm}\\n"
+@@ -72,8 +72,24 @@ check_mnt() {
+ 
+ check_links() {
+ 	root="${1}"
++
++	# Usually, all of these are as they should be.  Look at all at once so
++	# that we do not have to look at each.
++	set --
++	for link in $(cfg_keys "symlinks"); do
++		set -- "${@}" "${root}${link}"
++	done
++	links="
++$(stinit busybox stat -c "%N" "${@}" 2>/dev/null)
++" || true
++
+ 	for link in $(cfg_keys "symlinks"); do
+ 		target="$(cfg_values "symlinks" "${link}")"
++		case "${links}" in
++		*"
++'${root}${link}' -> '${target}'
++"*) continue ;;
++		esac
+ 		actual="$(stinit busybox readlink "${root}${link}")" || true
+ 		# hard code /etc/mtab to support effectively equivalent variations of /proc/mounts
+ 		if [ "${link}" = "/etc/mtab" ] && [ "${actual}" = "/proc/mounts" ]; then
+@@ -102,6 +118,7 @@ check_bedrock() {
+ 
+ 	check_links "${root}"
+ 
++	load_mount_details "${stratum}" /proc /etc /bedrock/run /bedrock/strata/bedrock /bedrock/cross
+ 	check_mnt "${stratum}" "/proc" "proc" "true"
+ 	check_mnt "${stratum}" "/etc" "fuse.etcfs" "false"
+ 	check_mnt "${stratum}" "/bedrock/run" "tmpfs" "false"
+@@ -118,6 +135,8 @@ check_stratum() {
+ 
+ 	check_links "${root}"
+ 
++	# shellcheck disable=SC2046
++	load_mount_details "${stratum}" $(cfg_values "global" "share") $(cfg_values "global" "bind") /etc
+ 	for mnt in $(cfg_values "global" "share"); do
+ 		check_mnt "${stratum}" "${mnt}" "" "true"
+ 	done
+@@ -131,6 +150,7 @@ check_stratum() {
+ }
+ 
+ handle_help "${@:-}"
++cfg_load
+ 
+ if [ -n "${1:-}" ]; then
+ 	strata="$*"
 diff --git a/src/slash-bedrock/share/common-code b/src/slash-bedrock/share/common-code
-index 3ca2e39..55d6fea 100644
+index 3ca2e39..dbe8f90 100644
 --- a/src/slash-bedrock/share/common-code
 +++ b/src/slash-bedrock/share/common-code
 @@ -568,12 +568,14 @@ is_enabled() {
@@ -460,7 +690,164 @@ index 3ca2e39..55d6fea 100644
  	if [ -n "${shared_nr}" ] && [ "${shared_nr}" = "${br_shared_nr}" ]; then
  		shared=true
  	else
-@@ -1305,18 +1329,44 @@ mount_details() {
+@@ -1302,21 +1326,201 @@ mount_details() {
+ 	return
+ }
+ 
++# Get the mount_details() of several of a stratum's mount points at once, which
++# is much faster than one after the other, for find_mount_details() to use.
++#
++# mount_infos has a line for each with
++# - the mount point
++# - what mount_details() prints
++# - "true"/"false" indicating if bedrock's equivalent and everything mounted
++#   below it is shared, or "missing" if it is not a mount point
++# - "true"/"false" indicating if anything is mounted there or below it
++# - its path from the point of view of the init stratum
++# or nothing if any of them does not exist.
++mount_infos=""
++mount_infos_stratum=""
++changed_mounts=""
++load_mount_details() {
++	mount_infos=""
++	mount_infos_stratum="${1}"
++	changed_mounts=""
++	shift
++
++	root="$(stratum_root --empty "${mount_infos_stratum}")"
++	br_root="/bedrock/strata/bedrock"
++	paths=""
++	for mnt in "${@}"; do
++		paths="${paths} ${root}${mnt} ${br_root}${mnt}"
++	done
++
++	# shellcheck disable=SC2016,SC2086
++	if ! files="$(stinit busybox sh -euc '
++		realpath "${@}"
++		stat -L -c "%d %i %f %u %g %s %b %t %T %X %Y %Z" "${@}"
++	' sh ${paths} 2>/dev/null)"; then
++		return 0
++	fi
++
++	is_bedrock="false"
++	if is_bedrock "${mount_infos_stratum}"; then
++		is_bedrock="true"
++	fi
++
++	# This must match mount_details()
++	mount_infos="
++$(echo "${files}" | awk -v"mounts=${*}" -v"is_bedrock=${is_bedrock}" '
++		BEGIN {
++			len = split(mounts, mount, " ")
++		}
++		NR == FNR && NR <= len * 2 {
++			path[NR] = $0
++			next
++		}
++		NR == FNR {
++			stats[NR - len * 2] = $0
++			next
++		}
++		{
++			shared_nr = filesystem = ""
++			for (i = 7; i < NF; i++) {
++				if ($i == "-") {
++					filesystem = $(i+1)
++					break
++				}
++				if (shared_nr == "" && $i ~ "shared:[0-9]") {
++					shared_nr = $i
++				}
++			}
++			if (!($5 in filesystems)) {
++				filesystems[$5] = filesystem
++				shared_nrs[$5] = shared_nr
++			}
++			for (i = 1; i <= len; i++) {
++				if (shared_nr == "" && index($5"/", path[i * 2]"/") == 1) {
++					not_shared[i] = 1
++				}
++				if (index($5"/", path[i * 2 - 1]"/") == 1) {
++					used[i] = 1
++				}
++			}
++		}
++		END {
++			for (i = 1; i <= len; i++) {
++				p = path[i * 2 - 1]
++				br_p = path[i * 2]
++				details = "missing:false:false"
++				if (p in filesystems) {
++					global = (is_bedrock == "true" ||
++						(mount[i] == "/etc" && filesystems[p] == "fuse.etcfs") ||
++						stats[i * 2 - 1] == stats[i * 2])
++					shared = (shared_nrs[p] != "" && shared_nrs[p] == shared_nrs[br_p])
++					details = filesystems[p]":"(global ? "true" : "false")":"(shared ? "true" : "false")
++				}
++				if (br_p in filesystems) {
++					all_shared = ((i in not_shared) ? "false" : "true")
++				} else {
++					all_shared = "missing"
++				}
++				print mount[i]" "details" "all_shared" "((i in used) ? "true" : "false")" "p
++			}
++		}
++	' - /proc/1/mountinfo)
++"
++}
++
++# Set
++# - ${details} to what mount_details() prints
++# - ${known} to "true" if it comes from load_mount_details(), and thus the
++#   directories exist, or "false" otherwise
++# - ${br_all_shared} to "true" if bedrock's equivalent and everything below it is
++#   known to be shared, "missing" if it is known to not be a mount point, or
++#   "false" otherwise
++# - ${unused} to "true" if it is known that nothing is mounted there or below it,
++#   or "false" otherwise
++#
++# Those who add or remove a mount after load_mount_details() must add it to
++# ${changed_mounts}.
++find_mount_details() {
++	known="false"
++	br_all_shared="false"
++	unused="false"
++	if [ "${mount_infos_stratum}" = "${1}" ]; then
++		case "${mount_infos}" in
++		*"
++${2} "*)
++			details="${mount_infos#*"
++${2} "}"
++			details="${details%%
++*}"
++			known="true"
++			for changed in ${changed_mounts}; do
++				case "${details##* }/" in
++				"${changed}/"*) known="false" ;;
++				esac
++			done
++			;;
++		esac
++	fi
++
++	if "${known}"; then
++		used="${details#* * }"
++		if [ "${used%% *}" = "false" ]; then
++			unused="true"
++			for changed in ${changed_mounts}; do
++				case "${changed}/" in
++				"${details##* }/"*) unused="false" ;;
++				esac
++			done
++		fi
++		br_all_shared="${details#* }"
++		br_all_shared="${br_all_shared%% *}"
++		details="${details%% *}"
++	else
++		details="$(mount_details "${1}" "${2}")"
++	fi
++}
++
  # Read the configuration once and have the functions below use that, rather than
  # read and parse all of it for every item.  Later changes to the file are not
  # noticed.
@@ -513,7 +900,7 @@ index 3ca2e39..55d6fea 100644
  	/^[ \t\r]*\[.*\][ \t\r]*$/ {
  		sub(/^[ \t\r]*\[[ \t\r]*/, "")
  		sub(/[ \t\r]*\][ \t\r]*$/, "")
-@@ -1327,32 +1377,30 @@ cfg_load() {
+@@ -1327,32 +1531,30 @@ cfg_load() {
  	/=/ && in_section {
  		key = substr($0, 0, index($0, "=")-1)
  		gsub(/[ \t\r]*/, "", key)
@@ -559,7 +946,7 @@ index 3ca2e39..55d6fea 100644
  # Pre-parse bedrock.conf:
  #
  # - join any continued lines
-@@ -1390,8 +1438,10 @@ cfg_sections() {
+@@ -1390,8 +1592,10 @@ cfg_sections() {
  
  # Print all bedrock.conf keys in specified section
  cfg_keys() {
@@ -572,7 +959,7 @@ index 3ca2e39..55d6fea 100644
  		return
  	fi
  
-@@ -1412,8 +1462,10 @@ cfg_keys() {
+@@ -1412,8 +1616,10 @@ cfg_keys() {
  # Print bedrock.conf value for specified section and key.  Assumes only one
  # value and does not split value.
  cfg_value() {
@@ -585,7 +972,7 @@ index 3ca2e39..55d6fea 100644
  		return
  	fi
  
-@@ -1440,8 +1492,10 @@ cfg_value() {
+@@ -1440,8 +1646,10 @@ cfg_value() {
  # Print bedrock.conf values for specified section and key.  Expects one or more
  # values in a comma-separated list and splits accordingly.
  cfg_values() {
@@ -598,7 +985,7 @@ index 3ca2e39..55d6fea 100644
  		return
  	fi
  
-@@ -1468,8 +1522,11 @@ cfg_values() {
+@@ -1468,8 +1676,11 @@ cfg_values() {
  	}'
  }
  
@@ -611,7 +998,7 @@ index 3ca2e39..55d6fea 100644
  	IFS=":"
  	# shellcheck disable=SC2068
  	for i in ${@}; do
-@@ -1479,34 +1536,23 @@ dedup_filter_envvar() {
+@@ -1479,34 +1690,23 @@ dedup_filter_envvar() {
  		"/home/"*) continue ;;
  		"/bedrock/"*) continue ;;
  		esac
@@ -654,7 +1041,7 @@ index 3ca2e39..55d6fea 100644
  	# For the purposes here, treat local alias as a stratum.  We do not
  	# want to dereference it, but rather pass it directly to crossfs.  It
  	# will dereference it at runtime.
-@@ -1531,58 +1577,72 @@ cfg_crossfs() {
+@@ -1531,58 +1731,72 @@ cfg_crossfs() {
  		fi
  	done
  
