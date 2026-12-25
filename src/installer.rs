@@ -384,11 +384,13 @@ fn pacstrap(disk_tools: &[&str], day: Option<&str>, ctx: &Ctx) -> Result<()> {
     let carried = std::fs::read_dir(ISO_PACKAGE_CACHE)
         .map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".pkg.tar.zst")).count())
         .unwrap_or(0);
-    if (carried > 0 || day.is_some()) && !ctx.dry_run {
+    if !ctx.dry_run {
         let live = std::fs::read_to_string("/etc/pacman.conf").context("reading /etc/pacman.conf")?;
         let mut text = manifest::snapshot::conf_for(&live, day, Path::new("/tmp"))?;
+        // pacman looks for hooks in the running system, whatever root it's given.
+        text = with_dirs(&text, "HookDir", &["/mnt/etc/pacman.d/hooks/"]);
         if carried > 0 {
-            text = with_cache_dirs(&text, &["/mnt/var/cache/pacman/pkg/", &format!("{ISO_PACKAGE_CACHE}/")]);
+            text = with_dirs(&text, "CacheDir", &["/mnt/var/cache/pacman/pkg/", &format!("{ISO_PACKAGE_CACHE}/")]);
             ctx.sudo("mkdir", &["-p", "/mnt/var/cache/pacman/pkg"])?;
             println!("  · {carried} packages come from this ISO; other versions download");
             // Keeps pacstrap from replacing that CacheDir list with the new
@@ -398,27 +400,29 @@ fn pacstrap(disk_tools: &[&str], day: Option<&str>, ctx: &Ctx) -> Result<()> {
         std::fs::write(conf, text).with_context(|| format!("writing {conf}"))?;
         args.extend(["-C", conf]);
     }
+    // Built once, by the engine, when everything that goes in it is there.
+    manifest::initramfs::hold("/mnt", ctx)?;
     args.push("/mnt");
     args.extend(BASE_PACKAGES);
     args.extend(disk_tools);
     ctx.sudo("pacstrap", &args)
 }
 
-/// `conf` (a pacman.conf) with its CacheDir lines replaced by `dirs`. pacman
+/// `conf` (a pacman.conf) with its lines for `key` replaced by `dirs`. pacman
 /// looks for a package in every CacheDir and downloads into the first writable
 /// one.
-fn with_cache_dirs(conf: &str, dirs: &[&str]) -> String {
+fn with_dirs(conf: &str, key: &str, dirs: &[&str]) -> String {
     let mut out = String::new();
     for line in conf.lines() {
         let bare = line.trim_start().trim_start_matches('#').trim_start();
-        if bare.starts_with("CacheDir") {
+        if bare.starts_with(key) {
             continue;
         }
         out.push_str(line);
         out.push('\n');
         if line.trim() == "[options]" {
             for d in dirs {
-                out.push_str(&format!("CacheDir = {d}\n"));
+                out.push_str(&format!("{key} = {d}\n"));
             }
         }
     }
@@ -676,7 +680,7 @@ mod tests {
     #[test]
     fn cache_dirs_replace_the_old_ones_in_order() {
         let conf = "[options]\n#CacheDir    = /var/cache/pacman/pkg/\nHoldPkg = pacman\n\n[core]\nInclude = x\n";
-        let got = with_cache_dirs(conf, &["/a/", "/b/"]);
+        let got = with_dirs(conf, "CacheDir", &["/a/", "/b/"]);
         assert_eq!(got, "[options]\nCacheDir = /a/\nCacheDir = /b/\nHoldPkg = pacman\n\n[core]\nInclude = x\n");
     }
 
