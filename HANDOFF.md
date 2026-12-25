@@ -341,6 +341,12 @@ packaging/repo.sh C2676BE45A69FF26B26A17E94D12AD48AC7466E7 dist/repo
 packaging/publish.sh dist/repo
 ```
 
+The last one waits until GitHub serves the new files. Until then a system set up
+before engine r316 can get the new list with the old signature, and pacman there
+installs nothing until the next `pacman -Sy`. Later ones don't check the list's
+signature (`repos::sig_level`), only the packages'. **Never stop signing the list:**
+pacman keeps the old signature and would refuse every later list. Tried in a VM.
+
 Empty `dist/repo` first, or the older packages go up again too. The key was
 made on 2026-12-23 and replaces `main`'s, which signs nothing here. The private
 half is never in a repository. If it's lost, installed systems need the new
