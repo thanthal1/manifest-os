@@ -350,6 +350,8 @@ echo 1 > /sys/block/zram0/reset 2>/dev/null || true
 echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
 echo "${size_mb}M" > /sys/block/zram0/disksize
 mkswap /dev/zram0 >/dev/null
+# zswap would compress everything a second time.
+echo N > /sys/module/zswap/parameters/enabled 2>/dev/null || true
 swapon -p 100 /dev/zram0
 echo "  · enabled ${size_mb}M compressed zram swap"
 "#,
