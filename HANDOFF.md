@@ -325,7 +325,9 @@ package signed by somebody else, which is refused.
 The engine is updated the same way, because it's a pacman package, `manifest`.
 The ISO carries one, built from the commit in `Cargo.lock`, and the installer
 installs that with pacman. Never put a loose copy in `/usr/local/bin`: it goes
-before the package's and never changes again.
+before the package's and never changes again. The scripts and login files the
+engine wrote on a system are renewed with it (`src/renew.rs` there), but for ones
+that were changed by hand.
 
 It comes from the release with the tag `repo` on `thanthal1/manifest`, which
 `assets/base.json` names under `repos.custom`, so every installed system has
