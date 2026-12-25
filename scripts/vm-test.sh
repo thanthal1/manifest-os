@@ -15,8 +15,8 @@
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
-#   --no-iso        reuse it with freshly built programs put on it, which is much
-#                   quicker when nothing else on the ISO changed
+#   --no-iso        reuse it with freshly built programs and Bedrock put on it,
+#                   which is much quicker when nothing else on the ISO changed
 #   --manifest FILE install FILE, such as a bundled setup, with the test
 #                   manifest's checks added to it
 #   --storage JSON  lay the disk out like this: the plan's `storage`
@@ -127,6 +127,10 @@ if ((build)); then
         package="$(MANIFEST_REV="$rev" "${engine:-$repo/../manifest}/packaging/build.sh" --binary "$out/http/manifest" "$out/http" 2>"$out/package.log")" ||
             fail "couldn't package the engine: $(tail -n3 "$out/package.log")"
         basename "$package" >"$out/http/engine-package"
+        # Bedrock as the next ISO would have it, if its patches changed.
+        version="$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/bedrock.rs")"
+        sudo "$repo/iso/bedrock/build.sh" "$repo/iso/cache/bedrock-linux-$version-x86_64.sh" "$out/http/bedrock.sh" >"$out/bedrock-build.log" 2>&1 ||
+            fail "couldn't build Bedrock: $(tail -n3 "$out/bedrock-build.log")"
     fi
 fi
 iso="$(ls -t "$repo"/iso/out/*.iso 2>/dev/null | head -n1 || true)"

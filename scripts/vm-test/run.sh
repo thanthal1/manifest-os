@@ -21,6 +21,10 @@ for name in manifest manifest-os; do
     fi
 done
 
+if curl -fsS "$base/bedrock.sh" -o /tmp/bedrock.sh 2>/dev/null; then
+    install -m755 /tmp/bedrock.sh /usr/share/manifest-os/bedrock/bedrock-linux-x86_64.sh && echo "using a newer Bedrock than the ISO's"
+fi
+
 if package="$(curl -fsS "$base/engine-package" 2>/dev/null)"; then
     rm -rf /usr/share/manifest-os/engine
     curl -fsS --create-dirs -o "/usr/share/manifest-os/engine/$package" "$base/$package"
