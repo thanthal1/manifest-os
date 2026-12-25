@@ -67,7 +67,10 @@ done
 
 # The makefile takes the kernel's headers from a clone of the whole kernel.
 # Those of linux-api-headers are the same thing, already installed.
-arch="$(./detect_arch.sh | head -n1)"
+# Its first line. Not through head, which can close the pipe before it's done
+# writing: that ended the build one time in twenty.
+arch="$(./detect_arch.sh)"
+arch="${arch%%$'\n'*}"
 log="$work/build.log"
 build() { make "$@" CFLAGS=-O2 >>"$log" 2>&1 || { tail -n 40 "$log" >&2; echo "building Bedrock's etcfs failed" >&2; exit 1; }; }
 build builddir
