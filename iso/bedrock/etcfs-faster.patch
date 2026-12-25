@@ -1,0 +1,176 @@
+etcfs: answer several times faster
+
+Everything in /etc goes through etcfs, on every use. Reading a small shared
+file such as /etc/passwd took 658 us, against 2 us without etcfs. With this it
+takes 50 to 75 us.
+
+- The global stratum has an etcfs mount on its own /etc, and the other strata's
+  etcfs reached the shared files through it. One request became several, each
+  answered twice. Now they look below that mount, with open_tree() (Linux 5.2;
+  on older kernels it stays as it was).
+- Every request read the caller's groups from /proc, twice. Root's groups don't
+  matter, as root may do everything here anyway, so they aren't looked up.
+- read() opened the file again each time. It now uses the file that was opened,
+  and opens it again only if that fails, as with O_DIRECT.
+- release() and flush() took on the caller's identity to close a descriptor,
+  which needs none. Files opened only for reading aren't flushed at all.
+
+Attributes and names still aren't cached, so a change in one stratum shows in
+the others at once.
+
+Goes on top of etcfs-double-close.patch. Not sent to Bedrock yet.
+
+diff --git a/src/etcfs/etcfs.c b/src/etcfs/etcfs.c
+index 38ee885..c64ca16 100644
+--- a/src/etcfs/etcfs.c
++++ b/src/etcfs/etcfs.c
+@@ -22,6 +22,7 @@
+ #include <fuse3/fuse_lowlevel.h>
+ #include <libgen.h>
+ #include <linux/limits.h>
++#include <linux/mount.h>
+ #include <pthread.h>
+ #include <pwd.h>
+ #include <stdio.h>
+@@ -284,12 +285,20 @@ int debug = 0;
+ static inline int set_caller_permissions(void)
+ {
+ 	int rv;
++	struct fuse_context *context = fuse_get_context();
+ 
+ 	/*
+ 	 * Set group list.  For performance, try on the stack before heap.
++	 *
++	 * Root may access everything whatever its groups are, so do not spend
++	 * time looking them up.
+ 	 */
+ 	gid_t list[64];
+-	if ((rv = fuse_getgroups(ARRAY_LEN(list), list)) < 0) {
++	if (context->uid == 0) {
++		if ((rv = SET_THREAD_GROUPS(0, list)) < 0) {
++			return -errno;
++		}
++	} else if ((rv = fuse_getgroups(ARRAY_LEN(list), list)) < 0) {
+ 		/*
+ 		 * fuse_getgroups() is implemented by reading /proc/<pid>/.
+ 		 * This can fail if the request is not being made by something
+@@ -338,7 +347,6 @@ static inline int set_caller_permissions(void)
+ 	/*
+ 	 * Set euid and egid
+ 	 */
+-	struct fuse_context *context = fuse_get_context();
+ 	if ((rv = SET_THREAD_EGID(context->gid)) < 0) {
+ 		return -errno;
+ 	}
+@@ -1732,6 +1740,10 @@ static int m_open(const char *path, struct fuse_file_info *fi)
+ 		} else {
+ 			rv = 0;
+ 			fi->fh = fd;
++			/*
++			 * There is nothing to flush if it cannot be written.
++			 */
++			fi->noflush = (fi->flags & O_ACCMODE) == O_RDONLY;
+ 		}
+ 	}
+ 
+@@ -1740,9 +1752,20 @@ static int m_open(const char *path, struct fuse_file_info *fi)
+ 
+ static int m_read(const char *path, char *buf, size_t size, off_t offset, struct fuse_file_info *fi)
+ {
+-	(void)fi;
+-
+ 	DEBUG("m_read", path);
++
++	/*
++	 * The caller's permissions were checked when it opened the file, so
++	 * read from that.  This can fail, such as with O_DIRECT, which wants an
++	 * aligned buffer.  If so, open the file again below.
++	 */
++	if (fi != NULL && (int)fi->fh >= 0) {
++		ssize_t bytes_read = pread(fi->fh, buf, size, offset);
++		if (bytes_read >= 0) {
++			return bytes_read;
++		}
++	}
++
+ 	FS_IMP_SETUP(path);
+ 
+ 	if (strcmp(rpath, CFG_NAME) == 0) {
+@@ -1835,11 +1858,14 @@ static int m_statfs(const char *path, struct statvfs *stbuf)
+ static int m_flush(const char *path, struct fuse_file_info *fi)
+ {
+ 	DEBUG("m_flush", path);
+-	FS_IMP_SETUP_FD(fi->fh, path, 0);
+-
+-	rv = close(dup(fi->fh));
+ 
+-	FS_IMP_RETURN(rv);
++	/*
++	 * CFG_NAME has no file descriptor.  Closing one needs no permissions.
++	 */
++	if ((int)fi->fh < 0) {
++		return 0;
++	}
++	return close(dup(fi->fh)) < 0 ? -errno : 0;
+ }
+ 
+ /*
+@@ -1848,11 +1874,14 @@ static int m_flush(const char *path, struct fuse_file_info *fi)
+ static int m_release(const char *path, struct fuse_file_info *fi)
+ {
+ 	DEBUG("m_release", path);
+-	FS_IMP_SETUP_FD(fi->fh, path, 0);
+ 
+-	rv = close(fi->fh);
+-
+-	FS_IMP_RETURN(rv);
++	/*
++	 * CFG_NAME has no file descriptor.  Closing one needs no permissions.
++	 */
++	if ((int)fi->fh < 0) {
++		return 0;
++	}
++	return close(fi->fh) < 0 ? -errno : 0;
+ }
+ 
+ /*
+@@ -2128,6 +2157,22 @@ static struct fuse_operations m_oper = {
+ 	.flock = m_flock,
+ };
+ 
++/*
++ * Open a directory such that anything mounted within it is not visible.
++ *
++ * Needs Linux 5.2 or newer.  Returns -1 if unavailable.
++ */
++static int open_below_mounts(const char *const path)
++{
++#if defined SYS_open_tree && defined OPEN_TREE_CLONE
++	return syscall(SYS_open_tree, AT_FDCWD, path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
++#else
++	(void)path;
++	errno = ENOSYS;
++	return -1;
++#endif
++}
++
+ int main(int argc, char *argv[])
+ {
+ 	/*
+@@ -2168,8 +2213,15 @@ int main(int argc, char *argv[])
+ 	}
+ 	/*
+ 	 * Get global mount point reference
++	 *
++	 * The global stratum has an etcfs mount of its own here.  Going through
++	 * that as well would make everything take several times as long.
++	 * Instead, look below it with a copy of only the mount it is on.
+ 	 */
+-	int global_root_fd = open(global_root, O_DIRECTORY);
++	int global_root_fd = open_below_mounts(global_root);
++	if (global_root_fd < 0) {
++		global_root_fd = open(global_root, O_DIRECTORY);
++	}
+ 	const char *const rmntpt = (mntpt && mntpt[1]) ? mntpt + 1 : ".";
+ 	if ((global_ref_fd = openat(global_root_fd, rmntpt, O_NONBLOCK | O_DIRECTORY)) < 0) {
+ 		fprintf(stderr, "error: unable to open global mount point\n");

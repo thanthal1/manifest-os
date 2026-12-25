@@ -75,6 +75,8 @@ log="$work/build.log"
 build() { make "$@" CFLAGS=-O2 >>"$log" 2>&1 || { tail -n 40 "$log" >&2; echo "building Bedrock's etcfs failed" >&2; exit 1; }; }
 build builddir
 cp -r /usr/include/{linux,asm,asm-generic} "build/$arch/support/include/"
+mkdir -p vendor/linux_headers
+touch vendor/linux_headers/.success_fetching_source
 touch "build/$arch/completed/linux_headers"
 MAKEFLAGS="-j$(nproc)" build etcfs
 strip "build/$arch/bedrock/libexec/etcfs"
