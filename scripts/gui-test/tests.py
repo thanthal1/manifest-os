@@ -518,6 +518,43 @@ def snapshots(app):
     app.shot("pinned")
 
 
+def points(app):
+    """System Snapshots: the whole system as it was."""
+    app.click("page tab", "Restore Points")
+    app.says("Made before every update")
+    app.says("The newest 5 are kept.")
+    app.says("Before updating")
+    app.says("18 December 2026, 09:30")
+    app.shot("points")
+    app.button("Make One Now")
+    app.says("23 December 2026, 12:00", 30)
+    app.button("Go back to Before updating, 18 December 2026, 09:30")
+    for text in "Go Back to This Restore Point?", "when the computer next starts", "Data in /var", "Your home folder, and other drives":
+        app.says(text)
+    app.shot("question")
+    app.button("Cancel")
+    time.sleep(0.5)
+    same("asked for after Cancel", len(asked()), 1)
+    app.button("Go back to Before updating, 18 December 2026, 09:30")
+    app.button("Go Back")
+    app.says("Going back at the next start", 30)
+    app.shot("picked")
+    app.button("Restart…")
+    app.says("Save your work first")
+    app.button("Cancel")
+    time.sleep(0.5)
+    app.button("Stay Here")
+    app.wait_for("it to stay", lambda: "Going back at the next start" not in app.everything_said(), 30)
+    app.button("Delete Until you went back, 20 December 2026, 09:30")
+    app.says("is only there")
+    app.shot("delete")
+    app.button("Delete")
+    app.wait_for("it to go", lambda: "Until you went back" not in app.everything_said(), 30)
+    old = "2026-12-18-093000"
+    same("asked for", [a[1:] for a in asked()], [["make"], ["use", old], ["stay"], ["delete", "2026-12-20-093000-left"]])
+    app.shot("deleted")
+
+
 def answers(app):
     """System Snapshots: changing the answers to the setup's questions."""
     app.click("page tab", "Answers")
@@ -600,7 +637,7 @@ def main(name):
     env = {**os.environ, "MANIFEST_OS_EXAMPLES": "/tmp/setups", "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1",
            "WLR_RENDERER": "pixman", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo", "GDK_DEBUG": "no-portals",
            "GIO_USE_VFS": "local", "TZ": "UTC", "LD_LIBRARY_PATH": "/tools/usr/lib"}
-    program = "manifest-snapshots" if name.startswith(("snapshots", "answers")) else "manifest-gui"
+    program = "manifest-snapshots" if name.startswith(("snapshots", "answers", "points")) else "manifest-gui"
     Path("/tmp/engine").write_text("unreadable" if name == "snapshots-wrong" else "ok")
     with open("/out/installer.log", "w") as log:
         cage = subprocess.Popen(["cage", "--", f"/built/{program}"], env=env, stdout=log, stderr=log)
@@ -612,7 +649,7 @@ def main(name):
             setup(gui, name.removeprefix("setup:"))
         else:
             {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks,
-             "answers": answers, "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
+             "answers": answers, "points": points, "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")
         said = "ok"

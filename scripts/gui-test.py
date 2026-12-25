@@ -99,7 +99,7 @@ def main():
     # Every bundled setup gets a test of its own.
     setups = [f"setup:{p.stem}" for p in sorted(EXAMPLES.glob("*.json"))]
     tests = {"everything": "uefi", "beside": "uefi", "asks": "uefi", "mistakes": "bios", "offline": "bios", "failures": "bios", "no-disk": "bios",
-             "answers": "uefi", "snapshots": "uefi", "snapshots-wrong": "uefi",
+             "answers": "uefi", "points": "uefi", "snapshots": "uefi", "snapshots-wrong": "uefi",
              **{s: "uefi" for s in setups}}
     if opt.list:
         print("\n".join(tests))

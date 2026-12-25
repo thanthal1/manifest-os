@@ -55,6 +55,19 @@ struct Entry {
     kind: String,
 }
 
+/// The whole system as it was, in the boot menu.
+#[derive(Clone, Debug, Deserialize)]
+struct Point {
+    id: String,
+    /// "before updating".
+    title: String,
+    date: Option<String>,
+    /// It was the system until someone went back to another.
+    left: bool,
+    /// It's what starts the next time.
+    next: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct View {
     name: String,
@@ -83,6 +96,11 @@ struct View {
     /// The packages that stay at their newest all the same.
     #[serde(default)]
     rolling: Vec<String>,
+    /// How many restore points are kept, if it makes any.
+    #[serde(default)]
+    restore_points: Option<u32>,
+    #[serde(default)]
+    points: Vec<Point>,
 }
 
 /// What going back, or other answers, would do.
@@ -208,6 +226,13 @@ fn versions_row(e: &Entry) -> (String, String) {
     }
 }
 
+/// A restore point for a row: what it's from, and when.
+fn point_row(p: &Point) -> (String, String) {
+    let mut letters = p.title.chars();
+    let title = letters.next().map(|f| f.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default();
+    (title, p.date.as_deref().map(when).unwrap_or_default())
+}
+
 /// The questions as a form shows them: each starts with its answer now, and a
 /// secret's place is empty.
 fn to_ask(view: &View) -> Vec<Question> {
@@ -282,6 +307,9 @@ struct App {
     /// The questions and answers that page was drawn from.
     drawn: RefCell<Option<Value>>,
     updates: adw::Bin,
+    points: adw::Bin,
+    /// `points` in the switcher, hidden on a system that can't have any.
+    points_page: adw::ViewStackPage,
     problem: adw::StatusPage,
     /// Set while the switch follows the system, so that doesn't change it.
     following: Cell<bool>,
@@ -300,17 +328,20 @@ fn build(app: &adw::Application) {
         return;
     }
     gtk::Window::set_default_icon_name(APP_ID);
-    let (snapshots, answers, updates) = (adw::Bin::new(), adw::Bin::new(), adw::Bin::new());
+    let (snapshots, answers, updates, points) = (adw::Bin::new(), adw::Bin::new(), adw::Bin::new(), adw::Bin::new());
     let pages = adw::ViewStack::new();
     pages.add_titled_with_icon(&snapshots, Some("snapshots"), "Snapshots", "document-open-recent-symbolic");
     let answers_page = pages.add_titled_with_icon(&answers, Some("answers"), "Answers", "document-edit-symbolic");
     pages.add_titled_with_icon(&updates, Some("updates"), "Updates", "software-update-available-symbolic");
+    let points_page = pages.add_titled_with_icon(&points, Some("points"), "Restore Points", "drive-harddisk-symbolic");
 
     let header = adw::HeaderBar::builder()
         .title_widget(&adw::ViewSwitcher::builder().stack(&pages).policy(adw::ViewSwitcherPolicy::Wide).build())
         .build();
     let content = adw::ToolbarView::builder().content(&pages).build();
     content.add_top_bar(&header);
+    let below = adw::ViewSwitcherBar::builder().stack(&pages).build();
+    content.add_bottom_bar(&below);
 
     let loading = adw::ToolbarView::builder()
         .content(&adw::StatusPage::builder().title("Looking at your setup").child(&spinner()).build())
@@ -337,8 +368,19 @@ fn build(app: &adw::Application) {
         .title("System Snapshots")
         .default_width(720)
         .default_height(680)
+        .width_request(360)
+        .height_request(300)
         .content(&toasts)
         .build();
+    // The pages' names don't fit beside each other in a narrow window.
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        710.0,
+        adw::LengthUnit::Sp,
+    ));
+    narrow.add_setter(&header, "title-widget", Some(&None::<gtk::Widget>.to_value()));
+    narrow.add_setter(&below, "reveal", Some(&true.to_value()));
+    window.add_breakpoint(narrow);
 
     let app = Rc::new(App {
         window,
@@ -349,6 +391,8 @@ fn build(app: &adw::Application) {
         answers_page,
         drawn: RefCell::new(None),
         updates,
+        points,
+        points_page,
         problem,
         following: Cell::new(false),
         view: RefCell::new(None),
@@ -389,6 +433,8 @@ impl App {
                 this.snapshots.set_child(Some(&this.snapshots_page(&view)));
                 this.show_answers(&view);
                 this.updates.set_child(Some(&this.updates_page(&view)));
+                this.points_page.set_visible(view.restore_points.is_some() || !view.points.is_empty());
+                this.points.set_child(Some(&this.restore_page(&view)));
                 *this.view.borrow_mut() = Some(view);
                 this.stack.set_visible_child_name("content");
             }
@@ -639,6 +685,106 @@ impl App {
         page
     }
 
+    fn restore_page(self: &Rc<Self>, view: &View) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::new();
+        let about = adw::PreferencesGroup::builder()
+            .title("The Whole System")
+            .description("A restore point is everything but your home folder, as it was before something changed it. They're in the boot menu too, for when the computer doesn't start.")
+            .build();
+        if let Some(p) = view.points.iter().find(|p| p.next) {
+            let (title, date) = point_row(p);
+            let row = info_row("Going back at the next start", &format!("{title}, {date}"));
+            let (stay, restart) = (button("Stay Here"), button("Restart…"));
+            restart.add_css_class("suggested-action");
+            let this = self.clone();
+            stay.connect_clicked(move |_| this.run("Staying Here", "The next start is this system", vec!["restore-points".into(), "stay".into()]));
+            let this = self.clone();
+            restart.connect_clicked(move |_| this.confirm_restart());
+            row.add_suffix(&stay);
+            row.add_suffix(&restart);
+            about.add(&row);
+        }
+        match view.restore_points {
+            Some(keep) => {
+                let kept = if keep == 1 { "The newest one is kept.".to_string() } else { format!("The newest {keep} are kept.") };
+                let row = info_row("Made before every update", &kept);
+                let make = button("Make One Now");
+                let this = self.clone();
+                make.connect_clicked(move |_| {
+                    this.run("Making a Restore Point", "Restore point made", vec!["restore-points".into(), "make".into()]);
+                });
+                row.add_suffix(&make);
+                about.add(&row);
+            }
+            None => about.add(&info_row("No new ones are made", "Your setup has them turned off. Those there are stay.")),
+        }
+        page.add(&about);
+
+        let list = adw::PreferencesGroup::builder().title("Restore Points").build();
+        if view.points.is_empty() {
+            list.add(&info_row("Nothing here yet", "The list starts with the next update."));
+        }
+        for p in &view.points {
+            let (title, date) = point_row(p);
+            let row = info_row(&title, &date);
+            let delete = gtk::Button::builder().icon_name("user-trash-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).build();
+            delete.set_tooltip_text(Some("Delete"));
+            delete.update_property(&[gtk::accessible::Property::Label(&format!("Delete {title}, {date}"))]);
+            let (this, point) = (self.clone(), p.clone());
+            delete.connect_clicked(move |_| this.confirm_delete(&point));
+            row.add_suffix(&delete);
+            if p.next {
+                row.add_suffix(&gtk::Label::builder().label("Next start").css_classes(["dim-label"]).build());
+            } else {
+                let back = back_button(&format!("Go back to {title}, {date}"));
+                let (this, point) = (self.clone(), p.clone());
+                back.connect_clicked(move |_| this.confirm_point(&point));
+                row.add_suffix(&back);
+            }
+            list.add(&row);
+        }
+        page.add(&list);
+        page
+    }
+
+    fn confirm_point(self: &Rc<Self>, point: &Point) {
+        let (title, date) = point_row(point);
+        let groups = vec![
+            ("Goes back", vec!["Apps, settings and your setup".to_string(), "Data in /var, such as databases and virtual machines".to_string()]),
+            ("Stays", vec!["Your home folder, and other drives".to_string()]),
+        ];
+        let body = format!("{title}, {date}. It happens when the computer next starts. The system as it is now joins the list, so you can return to it.");
+        let (this, id) = (self.clone(), point.id.clone());
+        self.ask("Go Back to This Restore Point?", &body, groups, ("Go Back", adw::ResponseAppearance::Destructive), move || {
+            this.run("Going Back", "Restart to go back", vec!["restore-points".into(), "use".into(), id.clone()]);
+        });
+    }
+
+    fn confirm_delete(self: &Rc<Self>, point: &Point) {
+        let (title, date) = point_row(point);
+        let mut body = format!("{title}, {date}. You won't be able to go back to it.");
+        if point.left {
+            body.push_str(" It was your system until you went back, so what was added to it since then, outside your home folder, is only there.");
+        }
+        let (this, id) = (self.clone(), point.id.clone());
+        self.ask("Delete This Restore Point?", &body, vec![], ("Delete", adw::ResponseAppearance::Destructive), move || {
+            this.run("Deleting a Restore Point", "Restore point deleted", vec!["restore-points".into(), "delete".into(), id.clone()]);
+        });
+    }
+
+    fn confirm_restart(self: &Rc<Self>) {
+        let this = self.clone();
+        let body = "Save your work first: every program is closed.";
+        self.ask("Restart Now?", body, vec![], ("Restart", adw::ResponseAppearance::Destructive), move || {
+            let this = this.clone();
+            background(|| Command::new("systemctl").arg("reboot").output(), move |done| {
+                if !done.is_ok_and(|o| o.status.success()) {
+                    toast(&this.toasts, "That didn't work. Restart the computer yourself.");
+                }
+            });
+        });
+    }
+
     fn ask_name(self: &Rc<Self>) {
         let name = adw::EntryRow::builder().title("Name (optional)").activates_default(true).max_length(100).build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
@@ -710,6 +856,11 @@ impl App {
         if self.view.borrow().as_ref().is_some_and(|v| !v.by_hand.is_empty()) {
             body.push_str(" Your latest changes are saved as a snapshot first.");
         }
+        self.ask(heading, &body, groups, go, then);
+    }
+
+    /// A question with one button that does it.
+    fn ask(&self, heading: &str, body: &str, groups: Vec<(&str, Vec<String>)>, go: (&str, adw::ResponseAppearance), then: impl Fn() + 'static) {
         let dialog = adw::AlertDialog::builder().heading(heading).body(body).close_response("cancel").build();
         if !groups.is_empty() {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -966,6 +1117,8 @@ mod tests {
             held: false,
             snapshot: None,
             rolling: vec![],
+            restore_points: None,
+            points: vec![],
         };
         assert_eq!(summary(&view(Some("sway"), 47, &["alpine", "debian", "void"])), "Sway, 47 apps, with Alpine, Debian and Void");
         assert_eq!(summary(&view(None, 1, &["debian"])), "1 app, with Debian");

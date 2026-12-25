@@ -116,6 +116,7 @@ password, and asks for one to change anything.
   Changing some shows what that would do, then runs `manifest answers --from -`. The
   answers go through standard input, since a secret can't be an argument. The rows
   are the installer's (`src/form.rs`).
+- **Restore Points:** the whole system as it was. See [Restore points](#restore-points).
 - **Updates:** holding every package at its version, and going back to the
   versions from before an update.
 
@@ -124,6 +125,12 @@ with a desktop. It's served from the engine's repository, so to publish a new on
 put both packages in one empty folder: `packaging/build-snapshots.sh DIR` here and
 `packaging/build.sh DIR` in `manifest`, then `packaging/repo.sh` and
 `packaging/publish.sh` there. The repository's list has only what's in that folder.
+
+**Known gap, in the engine:** on a bare window manager (`"desktop": "sway"` and no
+config of its own) nothing starts the program that asks for a password, so the app
+can look but not change anything ("You're not allowed to do this"). The engine
+installs `polkit-gnome` there and leaves starting it to the setup's config, which
+the bundled ones do.
 
 Not ported from `main`'s app, each for a reason:
 
@@ -232,8 +239,9 @@ a setup with `"restore_points": 0` gets ext4. Where the disk isn't btrfs,
 - Bedrock doesn't mind: its strata are inside the subvolume and go back too.
 - A system installed on btrfs before this isn't in a subvolume. The engine says
   so and makes no points there; it takes a new install.
-- System Snapshots doesn't show the points yet (`manifest restore-points list` is
-  JSON, and needs root).
+- System Snapshots has a page for them, on systems that make any or have some left:
+  make one, delete one, and pick one for the next start (`manifest restore-points
+  use`, and `stay` to change one's mind).
 - Going back by itself after a start that failed isn't there. systemd-boot can
   count tries.
 

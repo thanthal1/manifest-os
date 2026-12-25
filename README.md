@@ -122,8 +122,8 @@ System Snapshots too, on a made-up history. It runs in
 a sandbox with made-up disks, and checks that `provision` accepts the plan.
 
 **Done — System Snapshots** (`manifest-snapshots`), the installed system's app for
-saving the setup, going back to an earlier one, and changing the answers to the
-setup's questions, on the engine's own history.
+saving the setup, going back to an earlier one, changing the answers to the
+setup's questions, and going back to a restore point, on the engine's own history.
 [HANDOFF.md](HANDOFF.md#system-snapshots) says how it works and what it doesn't
 have yet. It's part of every install with a desktop.
 

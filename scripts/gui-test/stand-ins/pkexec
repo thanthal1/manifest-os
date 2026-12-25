@@ -35,6 +35,9 @@ else:
             {"id": "system.timezone", "type": "select", "label": "Time zone", "options": ["Asia/Tokyo", "Europe/Dublin", "UTC"],
              "section": "Language and region"}],
         "answers": {"shade": "green", "extras": ["music"], "gaming": False, "system.timezone": "Europe/Dublin"},
+        "restore_points": 5,
+        "points": [{"id": f"2026-12-{n}-093000{'-left' if left else ''}", "title": title, "date": f"2026-12-{n}T09:30:00Z", "left": left, "next": False}
+                   for n, title, left in ((20, "until you went back", True), (18, "before updating", False), (11, "made by hand", False))],
         "versions": [entry(n, "versions", f"{n} upgraded — linux 7.3.{n - 1}→7.3.{n}") for n in range(20, 0, -1)],
     }
 
@@ -83,6 +86,13 @@ elif args[0] == "answers":
     state["answers"].update({k: v for k, v in given.items() if k != "token"})
     state["entries"].insert(0, {"id": "e" * 40, "date": "2026-12-23T12:00:00+00:00", "title": "Games", "kind": "answered"})
     state["by_hand"] = []
+elif args[:2] == ["restore-points", "make"]:
+    state["points"].insert(0, {"id": "2026-12-23-120000", "title": "made by hand", "date": "2026-12-23T12:00:00Z", "left": False, "next": False})
+elif args[:2] == ["restore-points", "delete"]:
+    state["points"] = [p for p in state["points"] if p["id"] != args[2]]
+elif args[0] == "restore-points":  # use, stay
+    for p in state["points"]:
+        p["next"] = args[1:] == ["use", p["id"]]
 elif args[0] == "pin-versions":
     state["held"] = args[1] == "on"
 json.dump(state, open(STATE, "w"))
