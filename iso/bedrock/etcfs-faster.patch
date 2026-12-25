@@ -18,7 +18,9 @@ takes 50 to 75 us.
 Attributes and names still aren't cached, so a change in one stratum shows in
 the others at once.
 
-Goes on top of etcfs-double-close.patch. Not sent to Bedrock yet.
+Waits for https://github.com/bedrocklinux/bedrocklinux-userland/pull/341, our
+pull request with this. It needs etcfs-double-close.patch: without that, reads
+can return another file's contents.
 
 diff --git a/src/etcfs/etcfs.c b/src/etcfs/etcfs.c
 index 38ee885..c64ca16 100644

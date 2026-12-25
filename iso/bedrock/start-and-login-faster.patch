@@ -17,7 +17,10 @@ in bash and 79 ms in zsh, and now takes 22 and 38 ms.
 
 The resulting mounts, configuration files and login environments are the same.
 
-Goes on top of localtime-names-the-zone.patch. Not sent to Bedrock yet.
+Goes on top of localtime-names-the-zone.patch.
+
+Waits for https://github.com/bedrocklinux/bedrocklinux-userland/pull/342, our
+pull request with this.
 
 diff --git a/src/slash-bedrock/libexec/brl-apply b/src/slash-bedrock/libexec/brl-apply
 index de31bb2..f85d3ea 100755

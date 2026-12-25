@@ -28,12 +28,15 @@ use std::time::{Duration, Instant};
 // ---------------------------------------------------------------------------
 
 /// Whether the machine reaches the internet: an HTTPS request to Arch's site,
-/// or failing that a ping (some networks block one or the other).
+/// or its mirrors if that's down, or failing that a ping (some networks block
+/// one or the other).
 pub fn is_online() -> bool {
     let quiet = |program: &str, args: &[&str]| {
         Command::new(program).args(args).output().map(|o| o.status.success()).unwrap_or(false)
     };
-    quiet("curl", &["-fsS", "-o", "/dev/null", "--max-time", "5", "-I", "https://archlinux.org"])
+    let answers = |url: &str| quiet("curl", &["-fsS", "-o", "/dev/null", "--max-time", "5", "-I", url]);
+    answers("https://archlinux.org")
+        || answers("https://geo.mirror.pkgbuild.com")
         // For when HTTPS can't work, such as with a wrong clock. Without -n,
         // ping looks the address's name up too, and that can hang for good:
         // its own limits don't cover lookups, so `timeout` does.
