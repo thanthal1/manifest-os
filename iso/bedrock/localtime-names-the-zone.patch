@@ -1,13 +1,13 @@
 etc: link /etc/localtime into the stratum's own zoneinfo where it has one
 
 systemd and libstdc++ get the timezone's name from what the /etc/localtime
-symlink says, and only know /usr/share/zoneinfo/<timezone>. Bedrock links it to
-/bedrock/run/localtime, so `timedatectl` shows no timezone and C++ programs,
+symlink says, and systemd insists on /usr/share/zoneinfo/<timezone>. Bedrock
+links it to /bedrock/run/localtime, so `timedatectl` shows no timezone and C++ programs,
 waybar's clock among them, use UTC. Each stratum has its own /etc, so those with
 the file can link to it directly. The rest keep going through /bedrock/cross.
 
-Fixes https://github.com/bedrocklinux/bedrocklinux-userland/issues/161
-Not sent to Bedrock yet.
+For https://github.com/bedrocklinux/bedrocklinux-userland/issues/161
+Waits for https://github.com/bedrocklinux/bedrocklinux-userland/pull/340
 
 --- a/src/slash-bedrock/libexec/brl-apply
 +++ b/src/slash-bedrock/libexec/brl-apply
@@ -48,10 +48,10 @@ Not sent to Bedrock yet.
  cfg_etcfs() {
  	mount="${1}"
  
-+	# Some software, such as systemd and libstdc++, reads the timezone's
-+	# name out of the /etc/localtime symlink, and only recognizes
-+	# /usr/share/zoneinfo/<timezone>.  Link there in strata which have that
-+	# file.  Others can only get it from another stratum.
++	# Some software, such as systemd and libstdc++, gets the timezone's name
++	# from what the /etc/localtime symlink says, without following it any
++	# further.  systemd also insists on /usr/share/zoneinfo/<timezone>.  Link
++	# there in strata which have that file.
 +	localtime="/bedrock/run/localtime"
 +	timezone="$(cfg_value "locale" "timezone")"
 +	if [ -n "${timezone}" ] && [ -f "${mount%/etc}/usr/share/zoneinfo/${timezone}" ]; then
