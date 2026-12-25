@@ -295,8 +295,15 @@ class Program:
             # Once a section is open, its switch is called after everything in it.
             named = [n for n in self.all("switch") if n.get_name() == name or n.get_name().startswith(name + " ")]
             return next((n for n in named if "toggle" in self.actions(n)), None)
-        before = self.is_on(self.wait_for(f"a switch called “{name}”", knob))
-        self.input.click(*self.reach(knob()))
+        for last in False, True:
+            node = self.wait_for(f"a switch called “{name}”", knob)
+            try:
+                before = self.is_on(node)
+                self.input.click(*self.reach(node))
+                break
+            except GLib.Error:  # the page was drawn again since: it's another one
+                if last:
+                    raise
         if stays:
             time.sleep(1)
         self.wait_for(f"“{name}” to " + ("go back" if stays else "flip"), lambda: knob() and (self.is_on(knob()) != before) != stays, 3)
