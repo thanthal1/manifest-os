@@ -42,7 +42,12 @@ disk stays, and what's recorded is the disk there is.
 1. what the computer can't do (btrfs on BIOS, or beside another system)
 2. the person, on the disk page or in the plan's `storage`
 3. the setup's `disk`
-4. what suits the computer (`Storage::suggested_filesystem`)
+4. what something else in the setup needs: restore points need btrfs
+
+The base manifest (`assets/base.json`) asks for restore points, so a setup that says
+nothing gets btrfs. One with `"restore_points": 0` gets ext4, which starts anywhere.
+Where the disk ends up as something else, `restore_points` is taken out of the
+installed manifest, since the system has none.
 
 With nobody there to ask, a wish that loses is said in the install's log, and an
 install whose setup wants encryption stops if the plan has no passphrase. It would
@@ -51,14 +56,12 @@ otherwise leave someone's files readable without a word.
 ## Who does what
 
 - **Engine** (`src/disk.rs`): the block, what a manifest would like once the answers
-  are in (`disk::wanted`), what the disk is, and noticing that it changed.
+  are in (`disk::wanted`), that restore points need btrfs, what the disk is, and noticing that it changed.
 - **Manifest OS** (`src/plan.rs`, `src/storage.rs`): settling it with the person's
   choices, and laying the disk out.
 
 ## Still open
 
-- **btrfs is still picked by the installer**, not by a manifest. It could follow from
-  the base manifest asking for restore points.
 - **Nothing watches the disk.** A change is noticed the next time the engine looks:
   at a `diff`, a `snapshot` or an apply.
 - **Answering again doesn't change a disk.** The system keeps its answers, and
@@ -71,7 +74,7 @@ otherwise leave someone's files readable without a word.
 ## The four ways that were drafted
 
 1. **It follows from what the setup wants.** A setup with restore points gets btrfs.
-   No new field, but nobody could ask for encryption.
+   No new field, but nobody could ask for encryption. Built on 2026-12-25, beside `disk`.
 2. **A block of wishes.** Built, as `disk`.
 3. **The setup asks.** Built, with the survey every setup can have already.
 4. **The whole layout**, with devices and partitions, as NixOS's disko has. Not in a

@@ -75,9 +75,10 @@ mkdir -p "$out/http"
 # A field of the storage plan, empty if it isn't set.
 stored() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("" if v is None else v)' "$storage" "$1"; }
 passphrase="$(stored passphrase)" filesystem="$(stored filesystem)"
-# Left out, the installer picks: btrfs alone on UEFI, else ext4.
+# Left out, it follows from the restore points the base manifest asks for: btrfs
+# alone on UEFI, else ext4, and ext4 for a manifest that turns them off.
 if [[ -z $filesystem ]]; then
-    if [[ $firmware == uefi && -z $beside ]]; then filesystem=btrfs; else filesystem=ext4; fi
+    if [[ $firmware == uefi && -z $beside ]] && ! grep -q '"restore_points": *0' "$manifest"; then filesystem=btrfs; else filesystem=ext4; fi
 fi
 printf '%s\n' "$storage" >"$out/http/storage.json"
 case "$beside" in
@@ -375,6 +376,9 @@ grep -q '^check timezone=.*Europe/Dublin$' <<<"$report" || problems+=("the time 
 grep -q '^check timezone-name=Europe/Dublin$' <<<"$report" || problems+=("systemd doesn't know which time zone it is")
 grep -q '^check boot-menu-wait=0$' <<<"$report" || problems+=("Bedrock's settings weren't applied")
 grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited at Bedrock's menu")
+# The base manifest asks for them, and only btrfs can have them.
+points="5 of 5"; [[ $filesystem == btrfs ]] || points=" of 0\\?"
+grep -q "^check restore-points=$points$" <<<"$report" || problems+=("the restore points aren't what the manifest says, or there should be none")
 grep -q '^check by-hand= *$' <<<"$report" || problems+=("a new system says it was changed by hand")
 grep -Eq '^check desktop=(yes snapshots-app=yes|no snapshots-app=no)$' <<<"$report" || problems+=("System Snapshots goes with a desktop, and only with one")
 grep -q '^check engine=manifest 0$' <<<"$report" || problems+=("the engine isn't pacman's alone, so updates won't reach it")

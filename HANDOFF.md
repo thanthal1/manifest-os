@@ -169,7 +169,7 @@ the installer only writing the field into the staged manifest:
 | `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
 | `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
 | `execute`, when an install fails with Secure Boot on: `mokutil --revoke-import` | an engine command that forgets the key it queued. The engine queued it, so it should take it back. |
-| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | the other way round: the base manifest asks for restore points, and the filesystem follows. [docs/disk-in-the-manifest.md](docs/disk-in-the-manifest.md) has the rest: a setup can already ask for a kind of disk. |
+| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | Done on `bedrock`: the base manifest asks for restore points, and the engine says they need btrfs. See [Restore points](#restore-points). |
 | `choose_mirrors`, whose list pacstrap copies to the installed system, a plan's own `mirror` included | a mirrors field, which the engine doesn't have yet. The live system's list is the installer's; the installed one's is the manifest's. |
 
 When you touch one of these, move it into the engine instead of extending it here.
@@ -224,8 +224,10 @@ each of the last five updates. The engine does it (`system.restore_points`;
 `restore.rs` there has the design, its README what a person sees). Ours is the
 disk: `src/storage.rs` puts the system in the subvolume `@` with `/home` in
 `@home`, leaves `/`'s subvolume out of `fstab`, since the boot entry says which
-one it is, and makes the EFI partition 2 GB for the kernels. `src/plan.rs` writes
-the field.
+one it is, and makes the EFI partition 2 GB for the kernels. The base manifest
+asks for the points, and btrfs follows from that (`disk::Wanted` in the engine):
+a setup with `"restore_points": 0` gets ext4. Where the disk isn't btrfs,
+`src/plan.rs` takes the field out, so that the manifest doesn't say there are some.
 
 - Bedrock doesn't mind: its strata are inside the subvolume and go back too.
 - A system installed on btrfs before this isn't in a subvolume. The engine says

@@ -283,12 +283,12 @@ fn read_manifest(choice: &str) -> Result<String> {
 }
 
 /// Fill in what the plan leaves open about the disk, from what the setup asks for
-/// with these answers and what suits the computer.
+/// with these answers, as far as the computer can start from it.
 fn settle(plan: &InstallPlan, raw: &str, disk: Option<&crate::live::Disk>, kept: &[String], uefi: bool) -> Result<InstallPlan> {
     let wants = if plan.storage.settled {
         Default::default()
     } else {
-        manifest::disk::wanted(raw, &plan.answers).with_context(|| format!("the manifest ({}) can't be installed", plan.manifest))?
+        crate::plan::wanted(raw, &plan.answers).with_context(|| format!("the manifest ({}) can't be installed", plan.manifest))?
     };
     let (plan, notes) = plan.settled(uefi, kept, &wants, disk)?;
     for note in notes {

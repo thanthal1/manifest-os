@@ -10,17 +10,29 @@
 use crate::alongside::Alongside;
 use crate::storage::{Filesystem, Storage};
 use anyhow::{bail, Context, Result};
-use manifest::disk::Disk;
+use manifest::disk::Wanted;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-/// How many restore points a system on btrfs keeps, if its setup doesn't say.
-const RESTORE_POINTS: u32 = 5;
-
-/// What Manifest OS itself puts under every setup (its name and logo, and no
-/// wait at Bedrock's boot menu), as a manifest like any other. A setup that
-/// declares the same thing wins.
+/// What Manifest OS itself puts under every setup (its name and logo, restore
+/// points, and no wait at Bedrock's boot menu), as a manifest like any other. A
+/// setup that declares the same thing wins.
 const BASE: &str = include_str!("../assets/base.json");
+
+fn put_base_under(manifest: &mut Map<String, Value>) -> Result<()> {
+    let base: Value = serde_json::from_str(BASE).context("the base manifest is not JSON")?;
+    manifest::plugins::layer_under(manifest, base.as_object().context("the base manifest is not a JSON object")?);
+    Ok(())
+}
+
+/// What the setup `raw`, with the base manifest under it, would like of a disk
+/// with these answers. For [`InstallPlan::settled`], and for a front-end's disk
+/// page to start from.
+pub fn wanted(raw: &str, answers: &Map<String, Value>) -> Result<Wanted> {
+    let mut doc: Value = serde_json::from_str(raw).context("the manifest is not JSON")?;
+    put_base_under(doc.as_object_mut().context("the manifest is not a JSON object")?)?;
+    manifest::disk::wanted(&doc.to_string(), answers)
+}
 
 /// One install, as every front-end hands it to the installer: written as JSON
 /// and passed to `manifest-os provision --plan plan.json` (see the contract in
@@ -71,11 +83,11 @@ fn is_default(storage: &Storage) -> bool {
 
 impl InstallPlan {
     /// The plan with what nobody chose about the disk filled in: from what the
-    /// setup `wants` of one ([`manifest::disk::wanted`]), and then what suits a
-    /// computer that goes on having the systems `kept`. `disk` is as in
+    /// setup `wants` of one ([`wanted`]), as far as a computer that goes on having
+    /// the systems `kept` can start from it. `disk` is as in
     /// [`InstallPlan::layout_problem`]. Returns what the setup doesn't get, too, as
     /// sentences.
-    pub fn settled(&self, uefi: bool, kept: &[String], wants: &Disk, disk: Option<&crate::live::Disk>) -> Result<(InstallPlan, Vec<String>)> {
+    pub fn settled(&self, uefi: bool, kept: &[String], wants: &Wanted, disk: Option<&crate::live::Disk>) -> Result<(InstallPlan, Vec<String>)> {
         let mut plan = self.clone();
         let mut notes = Vec::new();
         if self.storage.settled {
@@ -87,11 +99,15 @@ impl InstallPlan {
         if storage.filesystem.is_none() {
             let fits = Storage::fitting_filesystem(uefi, stays, wants);
             storage.filesystem = Some(fits);
-            if wants.filesystem.as_deref() == Some("btrfs") && fits != Filesystem::Btrfs {
+            if wants.filesystem() == Some("btrfs") && fits != Filesystem::Btrfs {
                 let why = if uefi { "its boot menu couldn't list the other system" } else { "it needs a computer that starts with UEFI" };
-                notes.push(format!("the setup asks for btrfs, but {why}: using {}", fits.name()));
+                notes.push(match wants.disk.filesystem {
+                    Some(_) => format!("the setup asks for btrfs, but {why}: using {}", fits.name()),
+                    None => format!("the setup asks for restore points. They need btrfs, but {why}: using {}", fits.name()),
+                });
             }
         }
+        let wants = &wants.disk;
         if wants.encrypted == Some(true) && storage.passphrase.is_none() {
             // Left out without a word, someone would think their files are safe.
             bail!(
@@ -151,8 +167,7 @@ impl InstallPlan {
         let mut notes = Vec::new();
         let obj = doc.as_object_mut().context("the manifest is not a JSON object")?;
 
-        let base: Value = serde_json::from_str(BASE).context("the base manifest is not JSON")?;
-        manifest::plugins::layer_under(obj, base.as_object().context("the base manifest is not a JSON object")?);
+        put_base_under(obj)?;
 
         if !obj.contains_key("boot") {
             obj.insert("boot".into(), serde_json::json!({ "loader": "grub" }));
@@ -165,11 +180,16 @@ impl InstallPlan {
                     notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
                 }
             }
-            // The setup's own say comes first, 0 included.
-            let system = obj.entry("system").or_insert_with(|| serde_json::json!({}));
-            if let Some(system) = system.as_object_mut().filter(|s| !s.contains_key("restore_points")) {
-                system.insert("restore_points".into(), RESTORE_POINTS.into());
-                notes.push(format!("the boot menu keeps the system as it was before the last {RESTORE_POINTS} updates"));
+        }
+        // Nor does it say the system has restore points where it can't. Left out
+        // and not 0, so that installing from it on btrfs brings them back.
+        if let Some(system) = obj.get_mut("system").and_then(Value::as_object_mut) {
+            let wanted = system.get("restore_points").is_some_and(|n| !n.is_null() && *n != 0);
+            if wanted && btrfs {
+                notes.push("the boot menu keeps the system as it was before the last updates".to_string());
+            } else if wanted {
+                system.remove("restore_points");
+                notes.push(format!("no restore points in the boot menu: they need btrfs, and this is {}", self.storage.kind().name()));
             }
         }
 
@@ -413,7 +433,12 @@ mod tests {
     }
 
     fn settled(plan: &str, uefi: bool, kept: &[String], wants: &str) -> Result<(InstallPlan, Vec<String>)> {
-        serde_json::from_str::<InstallPlan>(plan).unwrap().settled(uefi, kept, &serde_json::from_str(wants).unwrap(), None)
+        serde_json::from_str::<InstallPlan>(plan).unwrap().settled(uefi, kept, &wants_of(wants, "{}"), None)
+    }
+
+    /// What a setup with this `disk` and `system` wants, on top of the base.
+    fn wants_of(disk: &str, system: &str) -> Wanted {
+        wanted(&format!(r#"{{"schema_version":"1.0.0","disk":{disk},"system":{system}}}"#), &Map::new()).unwrap()
     }
 
     #[test]
@@ -459,6 +484,25 @@ mod tests {
     }
 
     #[test]
+    fn btrfs_comes_from_the_restore_points_the_setup_asks_for() {
+        let nothing: InstallPlan = serde_json::from_str(r#"{"disk":"/dev/vda","manifest":"x"}"#).unwrap();
+        let settled = |uefi: bool, disk: &str, system: &str| {
+            let (plan, notes) = nothing.settled(uefi, &[], &wants_of(disk, system), None).unwrap();
+            let raw = format!(r#"{{"schema_version":"1.0.0","system":{system}}}"#);
+            (plan.storage.kind(), notes.len(), plan.installed_manifest(&raw, &[]).unwrap()["system"].get("restore_points").cloned())
+        };
+        // The base manifest asks, for a setup that doesn't say.
+        assert_eq!(settled(true, "{}", "{}"), (Filesystem::Btrfs, 0, Some(5.into())));
+        assert_eq!(settled(true, "{}", r#"{"restore_points":3}"#), (Filesystem::Btrfs, 0, Some(3.into())));
+        // One that wants none has no use for btrfs, unless it names it.
+        assert_eq!(settled(true, "{}", r#"{"restore_points":0}"#), (Filesystem::Ext4, 0, Some(0.into())));
+        assert_eq!(settled(true, r#"{"filesystem":"btrfs"}"#, r#"{"restore_points":0}"#), (Filesystem::Btrfs, 0, Some(0.into())));
+        // Where there can't be any, the manifest doesn't say there are.
+        assert_eq!(settled(true, r#"{"filesystem":"xfs"}"#, "{}"), (Filesystem::Xfs, 0, None));
+        assert_eq!(settled(false, "{}", r#"{"restore_points":3}"#), (Filesystem::Ext4, 1, None));
+    }
+
+    #[test]
     fn btrfs_never_gets_grub_and_the_passphrase_stays_out_of_the_manifest() {
         let plan: InstallPlan = serde_json::from_str(
             r#"{"disk":"/dev/vda","manifest":"x","storage":{"filesystem":"btrfs","passphrase":"correct horse"}}"#,
@@ -467,7 +511,7 @@ mod tests {
         for raw in [r#"{"schema_version":"1.0.0"}"#, r#"{"schema_version":"1.0.0","boot":{"loader":"grub","timeout":3}}"#] {
             let m = plan.installed_manifest(raw, &[]).unwrap();
             assert_eq!(m["boot"]["loader"], "systemd-boot");
-            assert_eq!(m["system"]["restore_points"], RESTORE_POINTS);
+            assert_eq!(m["system"]["restore_points"], 5);
             assert!(!m.to_string().contains("horse"));
         }
         let own = plan.installed_manifest(r#"{"schema_version":"1.0.0","system":{"restore_points":0}}"#, &[]).unwrap();

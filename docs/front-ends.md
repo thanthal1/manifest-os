@@ -109,11 +109,11 @@ error, so a typo fails loudly instead of being ignored.
 
 | Field | Meaning |
 |---|---|
-| `filesystem` | `btrfs`, `ext4` or `xfs`, for the system and `/home`. Left out, it's what the setup asks for, or else btrfs, or ext4 on BIOS and on a computer that keeps another system, on any of its disks. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. That can go back to before an update (`system.restore_points`), and can't list other systems. `Storage::fitting_filesystem` says which it would be, for a front-end that shows it. |
+| `filesystem` | `btrfs`, `ext4` or `xfs`, for the system and `/home`. Left out, it's what the setup asks for. One that asks for restore points (`system.restore_points`) needs btrfs, and Manifest OS's base manifest does, so that's the usual one. It's ext4 for a setup that turns them off, on BIOS, and on a computer that keeps another system, on any of its disks. btrfs needs UEFI, and starts with systemd-boot whatever the manifest says. That can go back to before an update, and can't list other systems. On another filesystem `system.restore_points` is taken out of the installed manifest. `Storage::fitting_filesystem` says which it would be, for a front-end that shows it. |
 | `passphrase` | Encrypt the disk (LUKS2), all but `/boot`. It's typed each time the computer starts. At least 8 characters, and only unaccented ones, since a bare console asks for it. |
 | `root_gb` | Give the system this much, and a separate `/home` the rest. |
 | `swap_gb` | Add a swap partition of this size, inside the encryption if there is any. Compressed swap in memory isn't a disk choice: Manifest OS's base manifest turns it on (`system.zram`). |
-| `settled` | `true` when a person has gone through all of this: what the setup asks for no longer counts. A front-end with a page for the disk starts it from `manifest::disk::wanted(raw, answers)` and sets this. Without it, a setup that asks for encryption is refused if there's no `passphrase`. |
+| `settled` | `true` when a person has gone through all of this: what the setup asks for no longer counts. A front-end with a page for the disk starts it from `plan::wanted(raw, answers)` and sets this. Without it, a setup that asks for encryption is refused if there's no `passphrase`. |
 
 An install with `alongside` that fails takes its own partitions away again and
 leaves the room it made as free space. So never run the same plan twice: read

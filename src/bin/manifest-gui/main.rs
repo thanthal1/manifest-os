@@ -18,7 +18,7 @@ use libadwaita as adw;
 use manifest_os::alongside::{self, Alongside, Room};
 use manifest_os::form::{number_row, value_text, Form};
 use manifest_os::live;
-use manifest::disk::Disk;
+use manifest::disk::Wanted;
 use manifest_os::storage::{self, Filesystem, Storage};
 use manifest_os::ui::{background, info_row, toast};
 use std::path::{Path, PathBuf};
@@ -657,7 +657,7 @@ fn disk_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Questio
     // so on the review page.
     let wants = std::fs::read_to_string(&choices.manifest)
         .ok()
-        .and_then(|raw| manifest::disk::wanted(&raw, &choices.answers).ok())
+        .and_then(|raw| manifest_os::plan::wanted(&raw, &choices.answers).ok())
         .unwrap_or_default();
     let layout = Rc::new(LayoutRows::new(wants));
     body.append(&layout.group);
@@ -760,11 +760,12 @@ struct LayoutRows {
     /// The sizes last filled in for the chosen disk, for the system and swap.
     suggested: std::cell::Cell<(u32, u32)>,
     /// What the setup would like.
-    wants: Disk,
+    wants: Wanted,
 }
 
 impl LayoutRows {
-    fn new(wants: Disk) -> LayoutRows {
+    fn new(wants: Wanted) -> LayoutRows {
+        let disk = &wants.disk;
         let option = |title: &str, subtitle: &str, on: bool| {
             adw::ExpanderRow::builder()
                 .title(title)
@@ -782,7 +783,7 @@ impl LayoutRows {
         let encrypt = option(
             "Encrypt the disk",
             "Your files can't be read without a passphrase, which you type each time the computer starts",
-            wants.encrypted == Some(true),
+            disk.encrypted == Some(true),
         );
         let passphrase = adw::PasswordEntryRow::builder().title("Passphrase").build();
         let confirm = adw::PasswordEntryRow::builder().title("Confirm passphrase").build();
@@ -794,12 +795,12 @@ impl LayoutRows {
         encrypt.add_row(&confirm);
         encrypt.add_row(&forget);
 
-        let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", wants.separate_home == Some(true));
+        let home = option("Separate /home", "Keeps your files on their own partition, apart from the system", disk.separate_home == Some(true));
         let (root_row, root_size) =
             size("Size of the system, in GB", "/home gets the rest", 80, storage::MIN_ROOT_GB);
         home.add_row(&root_row);
 
-        let swap_wanted = wants.swap_gb.filter(|gb| *gb > 0);
+        let swap_wanted = disk.swap_gb.filter(|gb| *gb > 0);
         let swap = option("Swap partition", "More room when memory runs out. Compressed swap in memory is always on", swap_wanted.is_some());
         let (swap_row, swap_size) = size("Size of the swap partition, in GB", "", swap_wanted.unwrap_or(8), 1);
         swap.add_row(&swap_row);
@@ -826,7 +827,7 @@ impl LayoutRows {
         });
 
         let group = adw::PreferencesGroup::builder().title("Layout").build();
-        let asks = wants.asks();
+        let asks = disk.asks();
         if !asks.is_empty() {
             group.set_description(Some(&format!("This setup asks for {}. You can change it.", in_words(&asks))));
         }

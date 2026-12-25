@@ -11,7 +11,8 @@
   "system": {
     "zram": true,
     "nvidia": "auto",
-    "printing": "auto"
+    "printing": "auto",
+   "restore_points": 5
   },
   "services": {
     "system": ["systemd-timesyncd", "fstrim.timer"]

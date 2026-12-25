@@ -67,9 +67,9 @@ into the engine first, and this repo picks it up with `cargo update -p manifest`
   separate `/home` and a swap partition if wanted
 - with btrfs, the default when Manifest OS is alone on a computer with UEFI, the
   boot menu lists the system as it was before each of the last
-  five updates: the way back from one that doesn't start. The installer lays out
-  the disk for it and writes `system.restore_points` into the manifest; the
-  engine does the rest
+  five updates: the way back from one that doesn't start. Manifest OS's
+  base manifest asks for them (`system.restore_points`), the installer lays out the
+  disk that takes, and the engine does the rest
 - `pacstrap` a minimal Arch, then write the account, hostname and a default GRUB
   bootloader **into the manifest** and run `manifest install`
 - the Bedrock hijack (pinned release, checksum-checked at ISO build time, with

@@ -31,7 +31,7 @@
 use crate::alongside::{self, Alongside};
 use crate::events::step;
 use anyhow::{bail, Context, Result};
-use manifest::disk::Disk;
+use manifest::disk::{Disk, Wanted};
 use manifest::exec::Ctx;
 use serde::{Deserialize, Serialize};
 
@@ -123,20 +123,15 @@ impl Storage {
         self.filesystem.unwrap_or(Filesystem::Ext4)
     }
 
-    /// What suits a computer when nobody says: btrfs, for the restore points in
-    /// its boot menu. That's systemd-boot, which needs UEFI and can't start
-    /// another system (`kept`), so those get ext4 and GRUB.
-    pub fn suggested_filesystem(uefi: bool, kept: bool) -> Filesystem {
-        if uefi && !kept { Filesystem::Btrfs } else { Filesystem::Ext4 }
-    }
-
-    /// What to use when the person doesn't say: what the setup asks for, if it can
-    /// start on this computer, or else what suits it.
-    pub fn fitting_filesystem(uefi: bool, kept: bool, wants: &Disk) -> Filesystem {
-        match wants.filesystem.as_deref() {
-            Some("ext4") => Filesystem::Ext4,
+    /// What to use when the person doesn't say: what the setup asks for, or
+    /// needs for what it wants, if this computer can start from it. btrfs goes
+    /// with systemd-boot, which needs UEFI and can't start another system
+    /// (`kept`). ext4 starts anywhere.
+    pub fn fitting_filesystem(uefi: bool, kept: bool, wants: &Wanted) -> Filesystem {
+        match wants.filesystem() {
+            Some("btrfs") if uefi && !kept => Filesystem::Btrfs,
             Some("xfs") => Filesystem::Xfs,
-            _ => Storage::suggested_filesystem(uefi, kept),
+            _ => Filesystem::Ext4,
         }
     }
 
