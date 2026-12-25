@@ -126,11 +126,10 @@ put both packages in one empty folder: `packaging/build-snapshots.sh DIR` here a
 `packaging/build.sh DIR` in `manifest`, then `packaging/repo.sh` and
 `packaging/publish.sh` there. The repository's list has only what's in that folder.
 
-**Known gap, in the engine:** on a bare window manager (`"desktop": "sway"` and no
-config of its own) nothing starts the program that asks for a password, so the app
-can look but not change anything ("You're not allowed to do this"). The engine
-installs `polkit-gnome` there and leaves starting it to the setup's config, which
-the bundled ones do.
+On a bare window manager the engine starts what asks for a password
+(`session::stock_start` there), except on awesome, bspwm, Fluxbox, herbstluftwm,
+River, Wayfire and xmonad, whose stock configs leave no way to. There the app can
+look but not change anything until a config of your own runs `manifest-session`.
 
 Not ported from `main`'s app, each for a reason:
 
@@ -314,6 +313,7 @@ not worked around here.
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
 | **The installer's Wi-Fi stays behind.** The network joined on the live system isn't on the installed one. | After the reboot the person joins it again and retypes the password; without a desktop, on the command line. | A way for a manifest to name a Wi-Fi network, with its password kept out of the recorded manifest. |
+| **`"desktop": "river"` has no window manager.** River 0.5 is only the compositor; a separate program manages the windows (`man river`), and the recipe installs none. Read in its manual, not tried. | A setup has to bring one and start it from `~/.config/river/init`. | A window manager in the recipe, or River taken out of the list. |
 
 ### Updates
 
