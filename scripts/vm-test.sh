@@ -438,6 +438,7 @@ grep -q "^check root=$filesystem on " <<<"$report" || problems+=("root isn't $fi
 [[ -n $passphrase ]] && encrypted=true || encrypted=false
 grep -q "^check disk=.*\"filesystem\":\"$filesystem\"" <<<"$report" && grep -q "^check disk=.*\"encrypted\":$encrypted,.*\"swap_gb\":" <<<"$report" ||
     problems+=("the manifest doesn't say what the disk is")
+grep -q '^check login-path=2$' <<<"$report" || problems+=("/etc/login.defs doesn't have Bedrock's PATH")
 swap="$(sed -n 's/^check swap=//p' <<<"$report")"
 [[ $swap == *zram0* ]] || problems+=("no compressed swap")
 [[ -z $(stored swap_gb) ]] || (($(wc -w <<<"$swap") >= 2)) || problems+=("the swap partition isn't in use")

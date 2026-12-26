@@ -23,6 +23,9 @@ The mounts, configuration and login environments are the same after starting,
 `brl apply`, disabling and enabling a stratum, and repairing one with ten mounts
 taken away or replaced.
 
+Whether /etc/login.defs has Bedrock's PATH is found out by comparing it with that. It
+compared two empty strings, so a changed path never got there.
+
 Goes on top of start-login-without-subshells.patch. Not sent upstream yet.
 
 diff --git a/src/init/init b/src/init/init
@@ -66,7 +69,7 @@ index 11f1237..a162289 100755
  mount -a
  
 diff --git a/src/slash-bedrock/libexec/brl-apply b/src/slash-bedrock/libexec/brl-apply
-index ba238e3..0fdae78 100755
+index ba238e3..e4aad52 100755
 --- a/src/slash-bedrock/libexec/brl-apply
 +++ b/src/slash-bedrock/libexec/brl-apply
 @@ -57,6 +57,14 @@ fi
@@ -194,7 +197,26 @@ index ba238e3..0fdae78 100755
  done
  
  # Configure cross firmware.
-@@ -410,11 +421,12 @@ if "${need_shell_change}"; then
+@@ -317,13 +328,14 @@ if [ -d /bedrock/cross/fonts ]; then
+ fi
+ 
+ # Configure /etc/login.defs
+-if [ -r /etc/login.defs ] && awk -F'=' -v"path=$(cfg_value "env-vars" "PATH")" '
++cfg_envvar "PATH"
++if [ -r /etc/login.defs ] && awk -v"path=${combined}" '
+ 	# Ensure login.defs uses Bedrock $PATH.
+ 	#
+-	/^[ \t]*ENV_SUPATH[ \t][ \t]*/ && $2 == path {s=1}
+-	/^[ \t]*ENV_PATH[ \t][ \t]*/ && $2 == path {n=1}
++	$0 == "ENV_SUPATH\t"path {s=1}
++	$0 == "ENV_PATH\t"path {n=1}
+ 	END {exit (s+n==2)}' /etc/login.defs; then
+-	awk -F'=' -v"path=$(cfg_envvar "PATH")" '
++	awk -v"path=${combined}" '
+ 	/^[ \t]*ENV_SUPATH[ \t][ \t]*/ {
+ 		print "ENV_SUPATH\t"path
+ 		s=1
+@@ -410,11 +422,12 @@ if "${need_shell_change}"; then
  fi
  
  # Setup pmm front-end.

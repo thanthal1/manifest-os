@@ -207,6 +207,26 @@ what each can do. The OS's part:
 - **Test it** with `scripts/vm-test.sh --base debian`. The packages are kept in
   `audit-results/debian-cache` and so on.
 
+What VM installs have shown to work (2026-12-26), each with its first start and the
+fallback loader:
+
+| | UEFI | BIOS | Encrypted | Secure Boot | Sway, login screen, printing |
+|---|---|---|---|---|---|
+| Arch | yes | yes | yes | yes | yes |
+| Debian 13 | yes | yes | yes | yes | yes |
+| Ubuntu 26.04 | yes | yes | yes | yes | yes |
+| Fedora 45 | yes | yes | yes | yes | yes |
+| openSUSE Tumbleweed | yes | yes | yes | yes | yes |
+
+With Secure Boot on, Fedora and openSUSE were also given an older kernel, updated, and
+taken back over the kernel that was running, with a restart after each. Ubuntu went to
+the packages of an earlier day and back (`repos.snapshot`), kernel and desktop included.
+Debian's `sid` was only built and set up in a chroot, not started.
+
+On openSUSE the kernel's package says `%post(kernel-default) scriptlet failed` with
+Secure Boot on: it wants to register SUSE's certificate with root's password, and root is
+locked. The engine signs the kernel with this system's own key, so nothing needs that.
+
 The graphical installer has no choice for it yet: a setup's own `base` counts.
 NVIDIA's own driver, other kernels, Android, Windows apps and Secure Boot with
 GRUB are Arch's only, and the engine refuses them elsewhere before the disk is
