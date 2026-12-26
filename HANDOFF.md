@@ -229,7 +229,7 @@ the login screen shared its console with the text login, SDDM had no X server on
 the first login asked for a keyring password everywhere but on Arch, and Ubuntu's
 Hyprland can't read our settings. All fixed (Hyprland is refused there), and the VM test
 checks the first three. Seen working since, logged in, with a picture taken: Sway on
-Debian, niri on Fedora, Plasma on openSUSE.
+Debian, niri on Fedora, Plasma on openSUSE and Ubuntu.
 
 On openSUSE the kernel's package says `%post(kernel-default) scriptlet failed` with
 Secure Boot on: it wants to register SUSE's certificate with root's password, and root is
@@ -253,8 +253,9 @@ during the install, and comes from Arch if it isn't there. When a new release of
 comes, `cargo test -- --ignored` there checks the tables and these setups against its
 lists.
 
-Plasma pins its app store, Discover, in the taskbar. Only Arch's packages bring it, so
-elsewhere there's an icon with a question mark in that place.
+Plasma pins its app store, Discover, in the taskbar. On openSUSE it isn't installed, so
+there's an icon with a question mark in that place. Ubuntu has it; Debian and Fedora
+weren't looked at.
 
 NVIDIA's own driver, other kernels, Android, Windows apps and Secure Boot with
 GRUB are Arch's only, and the engine refuses them elsewhere before the disk is
