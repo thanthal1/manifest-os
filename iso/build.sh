@@ -244,8 +244,10 @@ rm -rf "$work"
 # a package under the same file name as Arch's, which then fails Arch's
 # signature check (seen with pacman itself on CachyOS).
 # Mirrors, too: a host may list a single Arch mirror, and one stalled download
-# then fails the whole build. Use Arch's own ranked list (top 10 by its mirror
-# status), with the host's mirrors after them as a fallback.
+# then fails the whole build. Arch's own two come first, as in the installer:
+# pacman takes its list of packages from the first that answers, and one of the
+# others can be days behind (2026-12-25: an older kernel than the ISO before).
+# Then Arch's ranked list (top 10 by its mirror status) and the host's mirrors.
 mkdir -p "$here/cache/pkg"
 # What the VM tests have downloaded needn't be fetched again. Those files are
 # Arch's own (scripts/cache-packages.py compares checksums), and pacman checks
@@ -257,12 +259,12 @@ if [[ -d $kept ]]; then
 fi
 mirrorlist="$here/cache/mirrorlist"
 {
+    printf 'Server = https://%s.mirror.pkgbuild.com/$repo/os/$arch\n' geo fastly
     curl -fsS --retry 3 --max-time 30 \
         'https://archlinux.org/mirrorlist/?country=all&protocol=https&ip_version=4&use_mirror_status=on' |
         sed -n 's/^#Server/Server/p' | head -n 10 || true
     grep '^Server' /etc/pacman.d/mirrorlist 2>/dev/null || true
-} > "$mirrorlist"
-grep -q '^Server' "$mirrorlist" || echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "$mirrorlist"
+} | awk '!seen[$0]++' > "$mirrorlist"
 echo "mirrors for the build: $(grep -c '^Server' "$mirrorlist")"
 sed -e "s|^#\?CacheDir.*|CacheDir    = $here/cache/pkg/|" \
     -e "s|^Include = /etc/pacman.d/mirrorlist|Include = $mirrorlist|" \
