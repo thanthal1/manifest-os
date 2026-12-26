@@ -27,6 +27,8 @@
 
 use crate::events::{self, step};
 use anyhow::{bail, Context, Result};
+use crate::installer::IN_ROOT;
+use manifest::base::Base;
 use manifest::exec::Ctx;
 use std::path::Path;
 
@@ -64,12 +66,12 @@ pub fn precheck(ctx: &Ctx) -> Result<()> {
 /// Convert the installed root at /mnt into Bedrock Linux. Runs last, after the
 /// manifest has been applied: the hijack moves init aside, and the conversion
 /// completes on the first boot.
-pub fn hijack(ctx: &Ctx) -> Result<()> {
+pub fn hijack(base: Base, ctx: &Ctx) -> Result<()> {
     step("Converting the system to Bedrock Linux");
     ctx.sudo("install", &["-Dm700", ON_ISO, STAGED])?;
     // The stratum name is the argument after --hijack.
     let result = ctx.shell(
-        &format!("printf 'Not reversible!\\n' | arch-chroot /mnt sh {STAGED_IN_ROOT} --hijack arch"),
+        &format!("printf 'Not reversible!\\n' | {IN_ROOT} sh {STAGED_IN_ROOT} --hijack {}", base.key()),
         true,
     );
     let _ = ctx.sudo("rm", &["-f", STAGED]);
@@ -77,11 +79,11 @@ pub fn hijack(ctx: &Ctx) -> Result<()> {
     if !ctx.dry_run && !Path::new("/mnt/bedrock/complete-hijack-install").exists() {
         bail!("Bedrock's hijack exited cleanly but didn't stage its first-boot step (/bedrock/complete-hijack-install)");
     }
-    println!("  · the Arch install is now Bedrock's `arch` stratum; the first boot completes the conversion");
+    println!("  · the {} install is now Bedrock's `{}` stratum; the first boot completes the conversion", base.name(), base.key());
     // The manifest was applied before there was a Bedrock to configure. The
     // engine has the parts that were waiting: Bedrock's settings and its name.
     // Without them the system still boots, so this can't fail the install.
-    if let Err(e) = ctx.shell("arch-chroot /mnt manifest bedrock", true) {
+    if let Err(e) = ctx.shell(&format!("{IN_ROOT} manifest bedrock"), true) {
         events::warn(&format!("Bedrock Linux kept its default settings. Run `sudo manifest bedrock` on the new system to apply yours. ({e:#})"));
     }
     Ok(())

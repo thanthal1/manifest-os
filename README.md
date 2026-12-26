@@ -9,9 +9,10 @@ build philosophy below, until this branch can replace `main`.
 
 Manifest OS is a metadistribution built on [`manifest`](https://github.com/thanthal1/manifest): you pick a
 manifest and the installer builds the system it describes. On this branch the
-result is Bedrock Linux: the installer bootstraps Arch, lets the engine apply
-the manifest, then converts the finished system into Bedrock, with the Arch
-install as its first stratum. A manifest's `strata` (Debian, Fedora, Alpine, …)
+result is Bedrock Linux: the installer builds the distro the manifest's `base`
+names (Arch unless it says `debian`, `ubuntu`, `fedora` or `opensuse`), lets the engine apply the
+manifest, then converts the finished system into Bedrock, with that distro as
+its first stratum. A manifest's `strata` (Debian, Fedora, Alpine, …)
 join it as equals on the first boot, and so does the distro of any package
 written like `debian:cowsay`.
 
@@ -34,8 +35,8 @@ the engine stops being tested on it.
 
 - the disk: partitioning, filesystems, encryption, LVM/RAID, swap partitions,
   mounting
-- bringing up the base system the engine runs in (`pacstrap` today), and the
-  firmware boot order
+- bringing up the base system the engine runs in (`pacstrap` for Arch, the
+  engine's own builder for the others), and the firmware boot order
 - the live environment: the ISO, network bring-up, mirrors, the clock, the
   keyring
 - front-ends that collect choices: the TUI, the GUI, `provision`, System

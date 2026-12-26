@@ -2,7 +2,6 @@
   "branding": {
     "name": "Manifest OS",
     "id": "manifestos",
-    "id_like": "arch",
     "home_url": "https://github.com/thanthal1/manifest-os",
     "support_url": "https://github.com/thanthal1/manifest-os/issues",
     "logo": "    -@@@@@         @@@@@-\n   @@@@@@@         @@@@@@@\n   @@@@               @@@@\n   @@@@               @@@@\n   @@@@               @@@@\n  .@@@@               @@@@\n -@@@@%               %@@@@-\n@@@@#.                 .#@@@@\n=%@@@@*               #@@@@%=\n  .@@@@               @@@@\n   @@@@               @@@@\n   @@@@               @@@@\n   @@@@               @@@@\n   @@@@@%%         %%@@@@@\n    *@@@@@         @@@@@+",
@@ -26,9 +25,9 @@
       }
     ]
   },
-  "packages": ["manifest"],
   "conditional": [
-    { "when": { "has_desktop": true }, "packages": ["manifest-snapshots"] }
+    { "when": { "base": "arch" }, "packages": ["manifest"] },
+    { "when": { "base": "arch", "has_desktop": true }, "packages": ["manifest-snapshots"] }
   ],
   "bedrock": {
     "init": {

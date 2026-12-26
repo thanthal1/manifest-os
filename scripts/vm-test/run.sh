@@ -25,9 +25,11 @@ if curl -fsS "$base/bedrock.sh" -o /tmp/bedrock.sh 2>/dev/null; then
     install -m755 /tmp/bedrock.sh /usr/share/manifest-os/bedrock/bedrock-linux-x86_64.sh && echo "using a newer Bedrock than the ISO's"
 fi
 
-if package="$(curl -fsS "$base/engine-package" 2>/dev/null)"; then
+if packages="$(curl -fsS "$base/engine-packages" 2>/dev/null)"; then
     rm -rf /usr/share/manifest-os/engine
-    curl -fsS --create-dirs -o "/usr/share/manifest-os/engine/$package" "$base/$package"
+    for package in $packages; do
+        curl -fsS --create-dirs -o "/usr/share/manifest-os/engine/$package" "$base/$package"
+    done
 fi
 
 # Packages kept from earlier tests, unless vm-test.sh ran with --fresh. The
@@ -121,7 +123,7 @@ else
     echo "couldn't fetch $base/manifest.json"
 fi
 # The account's password must be nowhere on the new disk but, hashed, in shadow.
-echo "PASSWORD_LEFT=$(grep -rlsF --exclude-dir=pkg test1234 /mnt/{etc,var,root,home,boot,tmp} | tr '\n' ' ')"
+echo "PASSWORD_LEFT=$(grep -rlsF --exclude-dir=pkg --exclude-dir=archives test1234 /mnt/{etc,var,root,home,boot,tmp} | tr '\n' ' ')"
 echo "STAGE_LEFT=$(ls -d /run/manifest-os-stage /mnt/etc/manifest-install.json /mnt/etc/manifest-answers.json 2>/dev/null | tr '\n' ' ')"
 echo "INSTALL_EXIT=$rc"
 sync

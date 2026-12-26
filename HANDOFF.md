@@ -25,8 +25,8 @@ The engine it builds on, **[`manifest`](https://github.com/thanthal1/manifest)**
 the running system, or a mounted root, match it — kernel, repos, packages, a
 full desktop, users, config files/snippets, theme, keybindings, wallpaper,
 services, dotfiles, bootloader. It knows nothing about disks or installers.
-Arch (pacman + paru) is its only package backend today; a backend interface
-for apt/dnf/… is next. Dependencies go one way only: manifest-os → manifest.
+It builds a system on Arch, Debian, Ubuntu, Fedora or openSUSE, as the manifest's `base` says
+([The base](#the-base)). Dependencies go one way only: manifest-os → manifest.
 Most of the feature notes below are about the engine; its source lives there.
 
 Not a fork of Arch — a derivative distro (like CachyOS/EndeavourOS): archiso +
@@ -47,8 +47,8 @@ the engine stops being tested on it.
 
 - the disk: partitioning, filesystems, encryption, LVM/RAID, swap partitions,
   mounting
-- bringing up the base system the engine runs in (`pacstrap` today), and the
-  firmware boot order
+- bringing up the base system the engine runs in (`pacstrap` for Arch, the
+  engine's own builder for the others), and the firmware boot order
 - the live environment: the ISO, network bring-up, mirrors, the clock, the
   keyring
 - front-ends that collect choices: the TUI, the GUI, `provision`, System
@@ -179,6 +179,44 @@ the installer only writing the field into the staged manifest:
 | `choose_mirrors`, whose list pacstrap copies to the installed system, a plan's own `mirror` included | a mirrors field, which the engine doesn't have yet. The live system's list is the installer's; the installed one's is the manifest's. |
 
 When you touch one of these, move it into the engine instead of extending it here.
+
+### The base
+
+A manifest's `base` says which distro is underneath: `arch` (when it's left out),
+`debian`, `ubuntu`, `fedora` or `opensuse`. The engine does the work (`src/base.rs` there has the names,
+`src/apt.rs`, `src/dnf.rs` and `src/zypp.rs` the package managers), and the engine's README says
+what each can do. The OS's part:
+
+- **Building it.** Arch's comes from `pacstrap`, the others from the engine's
+  `packages::build`, which uses `debootstrap` or `dnf5` (for openSUSE too). The ISO has those and the
+  distros' signing keys. Mirrors, the keyring and the ISO's packages are only
+  used for Arch, so the others download everything.
+- **The engine itself** goes in as the distro's own package: `iso/build.sh` puts a
+  `.pkg.tar.zst`, a `.deb` and an `.rpm` on the ISO, all with the same program.
+  Only Arch's has a repository to update from. Until there's one for apt, dnf and zypper,
+  the engine and System Snapshots don't update on the others, and System
+  Snapshots isn't packaged for them.
+- **The EFI partition** is at `/boot` on Arch and `/boot/efi` on the others, whose
+  package managers want a real filesystem for their kernels. The engine copies
+  the kernel that should start to the EFI partition, by the names Arch's have, so
+  boot entries and restore points are the same everywhere.
+- **The first stratum** is named after the base.
+- **An encrypted disk** is written where each one's startup image looks for it:
+  `/etc/crypttab.initramfs`, `/etc/crypttab` with `initramfs`, or `/etc/crypttab`
+  and a file for dracut (`storage::write_unlock`).
+- **Test it** with `scripts/vm-test.sh --base debian`. The packages are kept in
+  `audit-results/debian-cache` and so on.
+
+The graphical installer has no choice for it yet: a setup's own `base` counts.
+NVIDIA's own driver, other kernels, Android, Windows apps and Secure Boot with
+GRUB are Arch's only, and the engine refuses them elsewhere before the disk is
+touched.
+
+**The firmware's boot entry.** `bootctl` believes it's in a container when it's run
+from `arch-chroot`, and then makes no entry in the firmware, or one that points
+at no disk. The engine makes the entry itself (`boot::firmware_entry`), and the VM
+test checks for it. Installs from before 2026-12-26 start through the fallback
+loader, which works unless another system owns that.
 
 ### Secure Boot
 

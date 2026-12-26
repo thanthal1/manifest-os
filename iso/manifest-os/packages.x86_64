@@ -131,6 +131,13 @@ zsh
 
 # Manifest OS additions
 git
+# What builds a system on Debian, Ubuntu, Fedora or openSUSE, and checks what that's made of.
+debootstrap
+debian-archive-keyring
+distribution-gpg-keys
+dnf5
+dpkg
+ubuntu-keyring
 
 # The graphical installer's session: GTK 4 + libadwaita inside the cage kiosk
 # compositor (seatd gives it a seat), software-rendered when there's no GPU.

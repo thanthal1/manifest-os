@@ -9,6 +9,7 @@
 
 use crate::alongside::Alongside;
 use crate::storage::{Filesystem, Storage};
+use manifest::base::Base;
 use manifest::follow::Follow;
 use anyhow::{bail, Context, Result};
 use manifest::disk::Wanted;
@@ -24,6 +25,12 @@ fn put_base_under(manifest: &mut Map<String, Value>) -> Result<()> {
     let base: Value = serde_json::from_str(BASE).context("the base manifest is not JSON")?;
     manifest::plugins::layer_under(manifest, base.as_object().context("the base manifest is not a JSON object")?);
     Ok(())
+}
+
+/// The distro a manifest's system is built on.
+fn base_of(manifest: &Map<String, Value>) -> Result<Base> {
+    let spec: manifest::base::Spec = manifest.get("base").map(|b| serde_json::from_value(b.clone())).transpose()?.unwrap_or_default();
+    Ok(spec.distro)
 }
 
 /// What the setup `raw`, with the base manifest under it, would like of a disk
@@ -182,10 +189,14 @@ impl InstallPlan {
             notes.push("no bootloader declared: added GRUB".to_string());
         }
         let btrfs = self.storage.kind() == Filesystem::Btrfs;
-        if btrfs {
+        // GRUB can't open an encrypted disk for a kernel that's on it, which it is
+        // where the EFI partition isn't /boot. Without UEFI there's a partition for
+        // that, and the engine takes GRUB whatever this says.
+        let sealed = self.storage.passphrase.is_some() && base_of(obj)?.esp() != "/boot";
+        if btrfs || sealed {
             if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
                 if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
-                    notes.push("btrfs starts with systemd-boot, not GRUB".to_string());
+                    notes.push(format!("{} starts with systemd-boot, not GRUB", if btrfs { "btrfs" } else { "an encrypted disk" }));
                 }
             }
         }

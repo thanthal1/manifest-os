@@ -31,6 +31,7 @@
 use crate::alongside::{self, Alongside};
 use crate::events::step;
 use anyhow::{bail, Context, Result};
+use manifest::base::Base;
 use manifest::disk::{Disk, Wanted};
 use manifest::exec::Ctx;
 use serde::{Deserialize, Serialize};
@@ -297,7 +298,7 @@ genfstab -U /mnt | sed -E '/^[^#[:space:]]+[[:space:]]+\/[[:space:]]+btrfs[[:spa
 
 /// Lay out `disk` and mount it at /mnt, ready for the base system: the whole
 /// disk, erased, or the room `beside` what's on it.
-pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: bool, ctx: &Ctx) -> Result<()> {
+pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: bool, base: Base, ctx: &Ctx) -> Result<()> {
     release(disk, ctx);
 
     let parts = partitions(storage, uefi);
@@ -377,24 +378,31 @@ pub fn prepare(disk: &str, storage: &Storage, beside: Option<&Alongside>, uefi: 
             Role::Home => ctx.sudo("mount", &["--mkdir", "-t", fstype, "-o", options, dev, "/mnt/home"])?,
             // FAT has no owners. systemd-boot keeps its random seed here, so
             // only root may read it.
-            Role::Esp => ctx.sudo("mount", &["--mkdir", "-t", "vfat", "-o", "umask=0077", dev, "/mnt/boot"])?,
+            Role::Esp => ctx.sudo("mount", &["--mkdir", "-t", "vfat", "-o", "umask=0077", dev, &format!("/mnt{}", base.esp())])?,
             Role::Boot => ctx.sudo("mount", &["--mkdir", "-t", "ext4", dev, "/mnt/boot"])?,
             Role::Swap => ctx.sudo("swapon", &[dev])?,
             Role::Crypt => {}
         }
     }
     match encrypted {
-        Some(container) => write_unlock(&container, ctx),
+        Some(container) => write_unlock(&container, base, ctx),
         None => Ok(()),
     }
 }
 
 /// The tools the new system's initramfs and fsck need for this layout.
 /// cryptsetup comes with systemd, and ext4's tools with `base`.
-pub fn packages(storage: &Storage) -> Vec<&'static str> {
+pub fn packages(storage: &Storage, base: Base) -> Vec<&'static str> {
     let mut out = Vec::new();
     if storage.passphrase.is_some() {
         out.push("lvm2");
+        if base.apt() {
+            out.push("cryptsetup-initramfs");
+        }
+        // Its systemd goes without the library until something brings that.
+        if base == Base::OpenSuse {
+            out.push("cryptsetup");
+        }
     }
     match storage.kind() {
         Filesystem::Ext4 => {}
@@ -463,16 +471,30 @@ fn encrypt(container: &str, passphrase: &str, volumes: &[Slot], ctx: &Ctx) -> Re
     Ok(out)
 }
 
+/// What opens an encrypted disk at the start, where dracut makes the initramfs.
+const DRACUT_UNLOCK: &str = "# Written by Manifest OS: the disk is encrypted.\n\
+    add_dracutmodules+=\" crypt lvm \"\ninstall_items+=\" /etc/crypttab \"\n";
+
 /// What the new system's initramfs needs to ask for the passphrase, written
 /// before the base system so the first one built already has it. Both files
 /// describe this disk, not the system, so they aren't the manifest's:
 /// `crypttab.initramfs` names the container, which spares the kernel command
 /// line a machine's UUID, and the mkinitcpio drop-in adds the hooks wherever
 /// the distribution's own list puts the rest.
-fn write_unlock(container: &str, ctx: &Ctx) -> Result<()> {
+fn write_unlock(container: &str, base: Base, ctx: &Ctx) -> Result<()> {
     let uuid = ctx.output(true, "cryptsetup", &["luksUUID", container])?;
     if uuid.is_empty() && !ctx.dry_run {
         bail!("{container} has no LUKS UUID after being encrypted");
+    }
+    if base.apt() {
+        // Its cryptsetup puts what this asks for in the initramfs by itself.
+        return ctx.write_root("/mnt/etc/crypttab", &format!("{CRYPT_NAME} UUID={uuid} none luks,initramfs\n"));
+    }
+    if matches!(base, Base::Fedora | Base::OpenSuse) {
+        // dracut only looks at the disks it finds in use, and in an installer
+        // those are easily missed.
+        ctx.write_root("/mnt/etc/crypttab", &format!("{CRYPT_NAME} UUID={uuid} none luks\n"))?;
+        return ctx.write_root("/mnt/etc/dracut.conf.d/manifest-os-disk.conf", DRACUT_UNLOCK);
     }
     ctx.write_root("/mnt/etc/crypttab.initramfs", &format!("{CRYPT_NAME} UUID={uuid} none luks\n"))?;
     ctx.write_root("/mnt/etc/mkinitcpio.conf.d/manifest-os-disk.conf", INITRAMFS_HOOKS)
@@ -521,7 +543,7 @@ mod tests {
         assert_eq!(sfdisk_script(&partitions(&s, true), true), "label: gpt\n,550MiB,U\n,,L\n");
         assert_eq!(sfdisk_script(&partitions(&s, false), false), "label: dos\n,,L,*\n");
         assert_eq!(s.problem(20 * GB, true), None);
-        assert!(packages(&s).is_empty());
+        assert!(packages(&s, Base::Arch).is_empty());
     }
 
     #[test]

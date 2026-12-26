@@ -95,6 +95,10 @@ rev="$(sed -n 's|^source = "git+https://github.com/thanthal1/manifest?[^#]*#\(.*
 rm -rf "$profile/airootfs/usr/share/manifest-os/engine"
 MANIFEST_REV="${rev:-HEAD}" "$engine/packaging/build.sh" --binary "$profile/airootfs/usr/local/bin/manifest" \
     "$profile/airootfs/usr/share/manifest-os/engine"
+for how in build-deb build-rpm; do
+    MANIFEST_REV="${rev:-HEAD}" "$engine/packaging/$how.sh" --binary "$profile/airootfs/usr/local/bin/manifest" \
+        "$profile/airootfs/usr/share/manifest-os/engine"
+done
 
 # Bake in the graphical installer (built with --features gui). Without it the
 # ISO still works: the first console falls back to the welcome shell.

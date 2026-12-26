@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Serve a VM test's files: serve.py PORT DIRECTORY CACHE
+"""Serve a VM test's files: serve.py PORT DIRECTORY CACHES
 
-/alpine/... comes from CACHE, and from Alpine's own mirror the first time, so a
-slow network costs its four minutes once. Alpine's package lists are asked for
-again after three days, as the lists the Arch mirror serves are. apk checks the
-signatures of what it gets, whoever served it.
+/alpine/..., /debian/..., /ubuntu/..., /fedora/... and /opensuse/... come from CACHES/alpine-cache and so on,
+and from the distro's own mirror the first time, so a slow
+network costs its minutes once. Package lists are asked for again after three
+days, as the lists the Arch mirror serves are. apk and apt check the signatures
+of what they get, whoever served it.
 """
 import functools
 import http.server
@@ -15,25 +16,44 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-ALPINE = "https://dl-cdn.alpinelinux.org/alpine/"
-port, directory, cache = int(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+MIRRORS = {
+    "alpine": "https://dl-cdn.alpinelinux.org/alpine/",
+    "debian": "https://deb.debian.org/debian/",
+    "ubuntu": "https://archive.ubuntu.com/ubuntu/",
+    "opensuse": "https://download.opensuse.org/",
+    "fedora": "https://dl.fedoraproject.org/pub/fedora/linux/",
+}
+port, directory, caches = int(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
 
 
-def cached(name):
-    """The file for `name` under /alpine, downloaded if it isn't here yet."""
-    path = cache / name
-    old = name.endswith("APKINDEX.tar.gz") and path.exists() and time.time() - path.stat().st_mtime > 3 * 86400
+def is_list(distro, name):
+    """Whether it's a list of packages, which the next one takes the place of."""
+    if distro in ("debian", "ubuntu"):
+        return name.startswith("dists/") and "/by-hash/" not in name
+    return name.endswith(("APKINDEX.tar.gz", "repodata/repomd.xml"))
+
+
+def cached(distro, name):
+    """The file for `name` of a distro's mirror, downloaded if it isn't here yet."""
+    path = caches / f"{distro}-cache" / name
+    old = is_list(distro, name) and path.exists() and time.time() - path.stat().st_mtime > 3 * 86400
     if path.exists() and not old:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, part = tempfile.mkstemp(dir=path.parent, prefix=".part-")
     try:
-        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(ALPINE + name, timeout=60) as got:
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(MIRRORS[distro] + name, timeout=60) as got:
             shutil.copyfileobj(got, out)
             if got.length:  # what should still have come
                 raise OSError("cut off")
+        if name.endswith("/InRelease") and old and path.read_bytes() != pathlib.Path(part).read_bytes():
+            # The lists it names are others than the ones kept with the old one.
+            for f in path.parent.rglob("*"):
+                if f.is_file() and "by-hash" not in f.parts and f != path and str(f) != part:
+                    f.unlink()
         os.replace(part, path)
     except BaseException:
         os.unlink(part)
@@ -42,14 +62,18 @@ def cached(name):
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_HEAD(self):  # zypper's first question
+        self.do_GET() if self.path.lstrip("/").partition("/")[0] in MIRRORS else super().do_HEAD()
+
     def do_GET(self):
-        if not self.path.startswith("/alpine/"):
+        distro, _, name = self.path.lstrip("/").partition("/")
+        if distro not in MIRRORS:
             return super().do_GET()
-        name = self.path.removeprefix("/alpine/")
+        name = urllib.parse.unquote(name)
         if any(p in ("", ".", "..") for p in name.split("/")):
             return self.send_error(404)
         try:
-            path = cached(name)
+            path = cached(distro, name)
         except urllib.error.HTTPError as e:
             return self.send_error(e.code)
         except OSError as e:
@@ -57,6 +81,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(path.stat().st_size))
         self.end_headers()
+        if self.command == "HEAD":
+            return
         with path.open("rb") as f:
             shutil.copyfileobj(f, self.wfile)
 

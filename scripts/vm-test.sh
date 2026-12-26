@@ -11,7 +11,7 @@
 #   5. print PASS or FAIL
 #
 #   scripts/vm-test.sh [--bios] [--no-build | --no-iso] [--manifest FILE] [--storage JSON]
-#                      [--beside windows|linux] [--secure-boot] [--engine DIR] [--fresh] [--keep]
+#                      [--base debian|ubuntu|fedora|opensuse] [--beside windows|linux] [--secure-boot] [--engine DIR] [--fresh] [--keep]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
@@ -22,6 +22,9 @@
 #   --storage JSON  lay the disk out like this: the plan's `storage`
 #                   (docs/front-ends.md). A passphrase is typed at each boot:
 #                   --storage '{"passphrase":"unlock this disk","swap_gb":2}'
+#   --base DISTRO   build the system on DISTRO instead of what the manifest says.
+#                   Its packages come from audit-results/DISTRO-cache, once
+#                   they've been downloaded (scripts/vm-test/serve.py)
 #   --beside KIND   put another system on the disk first, and install beside it.
 #                   It must come through unharmed, and start from the boot
 #                   menu. (scripts/vm-test/disks.sh tests only the disk's part)
@@ -50,6 +53,7 @@ keep=0
 storage='{}'
 engine=""
 beside=""
+base=arch
 secure=0
 cache="$repo/audit-results/pkg-cache"
 while (($#)); do
@@ -59,12 +63,13 @@ while (($#)); do
         --no-iso) iso=0 ;;
         --manifest) manifest="$(realpath "$2")"; shift ;;
         --storage) storage="$2"; shift ;;
+        --base) base="$2"; shift ;;
         --beside) beside="$2"; shift ;;
         --secure-boot) secure=1 ;;
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -124,9 +129,11 @@ if ((build)); then
         # Its version is the commit's that it was built from: the pinned one.
         rev=HEAD
         [[ -n $engine ]] || rev="$(sed -n 's|^source = "git+https://github.com/thanthal1/manifest?[^#]*#\(.*\)"|\1|p' "$repo/Cargo.lock" | head -n1)"
-        package="$(MANIFEST_REV="$rev" "${engine:-$repo/../manifest}/packaging/build.sh" --binary "$out/http/manifest" "$out/http" 2>"$out/package.log")" ||
-            fail "couldn't package the engine: $(tail -n3 "$out/package.log")"
-        basename "$package" >"$out/http/engine-package"
+        for how in build build-deb build-rpm; do
+            package="$(MANIFEST_REV="$rev" "${engine:-$repo/../manifest}/packaging/$how.sh" --binary "$out/http/manifest" "$out/http" 2>"$out/package.log")" ||
+                fail "couldn't package the engine: $(tail -n3 "$out/package.log")"
+            basename "$package" >>"$out/http/engine-packages"
+        done
         # Bedrock as the next ISO would have it, if its patches changed.
         version="$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/bedrock.rs")"
         sudo "$repo/iso/bedrock/build.sh" "$repo/iso/cache/bedrock-linux-$version-x86_64.sh" "$out/http/bedrock.sh" >"$out/bedrock-build.log" 2>&1 ||
@@ -221,7 +228,8 @@ for _ in range(100):
 seen = b""
 while data := s.recv(4096):
     seen = (seen + data)[-400:]
-    if b"passphrase for" in seen.lower():
+    # systemd's words, and those of Debian's initramfs-tools.
+    if any(q in seen.lower() for q in (b"passphrase for", b"please unlock disk")):
         time.sleep(1); s.sendall(passphrase.encode() + b"\r"); seen = b""
 PY
 }
@@ -260,8 +268,11 @@ run_vm() {
 [[ -n $cache ]] && echo "packages from earlier runs: $cache"
 cp "$here/run.sh" "$out/http/run.sh"
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" <<'PY'
+python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" "$base" <<'PY'
 import json, sys
+base = sys.argv[5]
+# What the tests' own packages are called there, and the shorter route to them.
+names = {"debian": {"networkmanager": "network-manager"}, "ubuntu": {"networkmanager": "network-manager"}, **dict.fromkeys(("fedora", "opensuse"), {"networkmanager": "NetworkManager"})}.get(base, {})
 test, setup = (json.load(open(p)) for p in sys.argv[1:3])
 if test != setup:
     boot = setup.setdefault("boot", {"loader": "grub"})
@@ -277,14 +288,17 @@ if not any(s["name"] == "alpine" for s in strata):
 for s in strata:
     if s["distro"] == "alpine":
         s.setdefault("mirror", f"http://10.0.2.2:{sys.argv[4]}/alpine")
+if base != "arch":
+    setup["base"] = {"distro": base, "mirror": f"http://10.0.2.2:{sys.argv[4]}/{base}"}
+    setup["packages"] = [names.get(p, p) for p in setup["packages"]]
 json.dump(setup, open(sys.argv[3], "w"), indent=2)
 PY
 # For run.sh: refused only once its answer, a desktop there isn't, is filled in.
 echo '{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"Desktop","required":true}],"desktop":"{{wm}}"}' >"$out/http/refused.json"
 # And one whose only fault is a package that doesn't exist, which takes the
 # package lists and the AUR to find out.
-echo '{"schema_version":"1.0.0","packages":["htop","manifest-no-such-package"]}' >"$out/http/typo.json"
-python3 -I "$here/serve.py" "$port" "$out/http" "$repo/audit-results/alpine-cache" >"$out/http.log" 2>&1 &
+echo '{"schema_version":"1.0.0","base":"'"$base"'","packages":["htop","manifest-no-such-package"]}' >"$out/http/typo.json"
+python3 -I "$here/serve.py" "$port" "$out/http" "$repo/audit-results" >"$out/http.log" 2>&1 &
 server=$!
 cleanup() {
     kill "$server" 2>/dev/null || true
@@ -327,6 +341,8 @@ for bad in missing.json refused.json typo.json; do
 done
 grep -q '^PASSWORD_LEFT=$' <<<"$log" || fail "the account's password is on the disk: $(grep '^PASSWORD_LEFT=' <<<"$log")"
 grep -q '^STAGE_LEFT=$' <<<"$log" || fail "the staged manifest was left behind: $(grep '^STAGE_LEFT=' <<<"$log")"
+[[ $firmware != uefi ]] || grep -Eq 'made boot entry [0-9A-F]{4} the UEFI default' <<<"$log" ||
+    fail "the computer has no boot entry that starts the new system"
 ! grep -q '"event":"warning"' <<<"$events" || fail "the install warned: $(grep -m1 '"event":"warning"' <<<"$events")"
 if [[ -n $beside ]]; then
     grep -q '^NEIGHBOUR unharmed=yes$' <<<"$log" || fail "the other system was harmed: $(grep '^NEIGHBOUR unharmed' <<<"$log" || echo "no report")"
@@ -370,7 +386,9 @@ echo "$report" | tee "$out/report.txt"
 problems=()
 grep -q '^check bedrock=yes' <<<"$report" || problems+=("not Bedrock")
 grep -q '^check hijack-finished=yes' <<<"$report" || problems+=("Bedrock's first-boot conversion didn't finish")
-grep -Eq '^check strata=.*\barch\b' <<<"$report" || problems+=("no arch stratum")
+grep -Eq "^check strata=.*\\b$base\\b" <<<"$report" || problems+=("no $base stratum")
+case "$base" in debian | ubuntu) its=/etc/apt ;; fedora) its=/etc/yum.repos.d ;; opensuse) its=/etc/zypp ;; *) its=/etc/pacman.d ;; esac
+grep -q "^check base=$its \$" <<<"$report" || problems+=("something of another distro is on it")
 grep -q '^check from-alpine=1 alpine 0 inactive$' <<<"$report" || problems+=("the package from Alpine didn't arrive")
 grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
 grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
@@ -384,14 +402,16 @@ grep -aq 'Init number: (' "$out/boot.log" && problems+=("the first boot waited a
 points="5 of 5"; [[ $filesystem == btrfs ]] || points=" of 0\\?"
 grep -q "^check restore-points=$points$" <<<"$report" || problems+=("the restore points aren't what the manifest says, or there should be none")
 grep -q '^check by-hand= *$' <<<"$report" || problems+=("a new system says it was changed by hand")
-grep -Eq '^check desktop=(yes snapshots-app=yes|no snapshots-app=no)$' <<<"$report" || problems+=("System Snapshots goes with a desktop, and only with one")
+# The app is only packaged for Arch yet.
+[[ $base == arch ]] && app=yes || app=no
+grep -Eq "^check desktop=(yes snapshots-app=$app|no snapshots-app=no)$" <<<"$report" || problems+=("System Snapshots goes with a desktop, and only with one")
 grep -q '^check engine=manifest 0$' <<<"$report" || problems+=("the engine isn't pacman's alone, so updates won't reach it")
 grep -q '^check online=yes$' <<<"$report" || problems+=("the installed system isn't online")
 grep -q '^check follow=enabled Up to date with ' <<<"$report" || problems+=("the installed system doesn't follow where the plan said its setup is from")
 grep -q '^check history=yes$' <<<"$report" || problems+=("the applied manifest wasn't recorded, so there's no rollback")
 grep -q '^check os-name=Manifest OS$' <<<"$report" || problems+=("os-release doesn't say Manifest OS")
 grep -q '^check fastfetch=OS: Manifest OS' <<<"$report" || problems+=("fastfetch doesn't say Manifest OS")
-grep -q '^check keyboard=gb KEYMAP=uk$' <<<"$report" || problems+=("the keyboard layout wasn't applied")
+grep -Eq '^check keyboard=gb (KEYMAP=uk|console="gb")$' <<<"$report" || problems+=("the keyboard layout wasn't applied")
 grep -q '^check not-theirs=0$' <<<"$report" || problems+=("files in the account's home belong to someone else")
 grep -q '^check homes=tester $' <<<"$report" || problems+=("/home has someone else's folder")
 grep -Eq '^check login-screen=(none|ok .*)$' <<<"$report" || problems+=("the login screen isn't installed")
@@ -426,7 +446,7 @@ if [[ -n $(stored root_gb) ]]; then
 fi
 if [[ -n $passphrase ]]; then
     grep -Eq '^check root=.* on lvm crypt part disk $' <<<"$report" || problems+=("root isn't on the encrypted disk")
-    ! grep '^check initramfs=' <<<"$report" | grep -qv 'KEYMAP=uk asks-for-passphrase$' || problems+=("an initramfs asks for the passphrase with the wrong keymap")
+    ! grep '^check initramfs=' <<<"$report" | grep -Eqv '(KEYMAP=uk|keymap) asks-for-passphrase$' || problems+=("an initramfs asks for the passphrase with the wrong keymap")
     grep -q '^check initramfs=' <<<"$report" || problems+=("no initramfs was checked")
 fi
 if ((${#problems[@]})); then

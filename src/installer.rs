@@ -5,7 +5,8 @@
 //! 1. **The live environment**: network, clock, mirrors, keyring.
 //! 2. **The disk**: erase it or make room beside what's there, partition,
 //!    encrypt, format, mount ([`crate::storage`], [`crate::alongside`]).
-//! 3. **The base**: `pacstrap` a minimal Arch, `genfstab`.
+//! 3. **The base**: a minimal system of the distro the manifest is built on
+//!    (`base`), `genfstab`.
 //! 4. **The manifest**: run `manifest install` inside the new root, on the
 //!    manifest with the person's choices written into it as ordinary fields
 //!    (bootloader, account, hostname). It's put together and checked in step
@@ -25,6 +26,7 @@ use crate::bedrock;
 use crate::events::{self, stage, step};
 use crate::plan::InstallPlan;
 use anyhow::{bail, Context, Result};
+use manifest::base::Base;
 use manifest::exec::Ctx;
 use std::path::Path;
 
@@ -105,8 +107,11 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], ue
     let raw = read_manifest(&plan.manifest)?;
     let plan = &settle(plan, &raw, disk, kept, uefi)?;
     let (manifest, loaded) = prepare_manifest(plan, &raw, kept)?;
-    choose_mirrors(plan.mirror.as_deref(), ctx);
-    ensure_keyring(ctx)?;
+    let base = loaded.base.distro;
+    if base == Base::Arch {
+        choose_mirrors(plan.mirror.as_deref(), ctx);
+        ensure_keyring(ctx)?;
+    }
     step("Looking up the setup's packages");
     manifest::lookup::check(&loaded, ctx).context("the setup's packages can't all be installed")?;
     bedrock::precheck(ctx)?;
@@ -114,18 +119,25 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], ue
     // 2. The disk.
     stage(2);
     println!("  · layout: {}", plan.storage.summary());
-    crate::storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, ctx)?;
+    crate::storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, base, ctx)?;
     setup_install_zram(ctx)?;
 
     // 3. The base.
     stage(3);
-    pacstrap(&crate::storage::packages(&plan.storage), loaded.repos.snapshot.as_deref(), ctx)?;
+    let disk_tools = crate::storage::packages(&plan.storage, base);
+    match base {
+        Base::Arch => pacstrap(&disk_tools, loaded.repos.snapshot.as_deref(), ctx)?,
+        base => {
+            step(&format!("Installing the base system ({})", base.name()));
+            manifest::packages::build(&loaded, "/mnt", &disk_tools, None, ctx)?;
+        }
+    }
     ctx.shell(crate::storage::FSTAB, true)?;
 
     // 4. The manifest.
     stage(4);
-    create_bootstrap_user(ctx)?;
-    install_engine(ctx)?;
+    create_bootstrap_user(base, ctx)?;
+    install_engine(base, ctx)?;
     let applied = stage_manifest(&manifest, &plan.answers, ctx).and_then(|answers| run_manifest(answers, ctx));
     // Whatever happened: the password goes, and so does the passwordless sudo.
     unstage_manifest(ctx);
@@ -137,11 +149,11 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], ue
 
     // 5. Bedrock.
     stage(5);
-    bedrock::hijack(ctx)?;
+    bedrock::hijack(base, ctx)?;
 
     // 6. The boot order.
     stage(6);
-    finalize_boot(uefi, ctx);
+    finalize_boot(uefi, base, ctx);
 
     println!("\n✓ Manifest OS installed. The first boot finishes the Bedrock conversion.");
     Ok(())
@@ -428,22 +440,29 @@ fn with_dirs(conf: &str, key: &str, dirs: &[&str]) -> String {
 
 /// A throwaway sudo user, so `manifest install` can run as non-root (paru and
 /// makepkg refuse root). Removed again by [`remove_bootstrap_user`].
-fn create_bootstrap_user(ctx: &Ctx) -> Result<()> {
+fn create_bootstrap_user(base: Base, ctx: &Ctx) -> Result<()> {
     step("Preparing the installer account");
     ctx.shell(
-        "arch-chroot /mnt bash -c 'id installer >/dev/null 2>&1 || useradd -m -G wheel installer; \
-         echo \"installer ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/00-installer'",
+        &format!(
+            "{IN_ROOT} bash -c 'id installer >/dev/null 2>&1 || useradd -m -s /bin/bash -G {} installer; \
+             echo \"installer ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/00-installer'",
+            base.administrators()
+        ),
         true,
     )
 }
+
+/// Runs a program in the new system. With a path of its own: the live system's
+/// leaves out `/usr/sbin`, which is a folder like any other on Debian.
+pub(crate) const IN_ROOT: &str = "arch-chroot /mnt /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Delete the bootstrap account and its passwordless sudo. Left behind, it
 /// would be a standing root hole. Best-effort, but loud if it fails.
 fn remove_bootstrap_user(ctx: &Ctx) {
     step("Removing the installer account");
     let removed = ctx.shell(
-        "arch-chroot /mnt bash -c 'rm -f /etc/sudoers.d/00-installer; \
-         pkill -9 -u installer 2>/dev/null; userdel -r -f installer 2>/dev/null || true'",
+        &format!("{IN_ROOT} bash -c 'rm -f /etc/sudoers.d/00-installer; \
+         pkill -9 -u installer 2>/dev/null; userdel -r -f installer 2>/dev/null || true'"),
         true,
     );
     if removed.is_err() {
@@ -466,7 +485,7 @@ fn stage_manifest(
     if !answers.is_empty() {
         ctx.write_root(ANSWERS, &serde_json::to_string_pretty(answers)?)?;
     }
-    ctx.shell(&format!("arch-chroot /mnt sh -c 'chown -R root:installer {STAGE} && chmod 640 {STAGE}/* && chmod 750 {STAGE}'"), true)
+    ctx.shell(&format!("{IN_ROOT} sh -c 'chown -R root:installer {STAGE} && chmod 640 {STAGE}/* && chmod 750 {STAGE}'"), true)
         .context("the new system can't see the staged manifest")?;
     Ok((!answers.is_empty()).then_some(ANSWERS))
 }
@@ -477,28 +496,41 @@ fn unstage_manifest(ctx: &Ctx) {
     }
 }
 
-/// Where the live ISO keeps the engine as a pacman package (iso/build.sh puts
-/// it there).
+/// Where the live ISO keeps the engine as a package for each base (iso/build.sh
+/// puts them there).
 const ENGINE_PACKAGE: &str = "/usr/share/manifest-os/engine";
 
 /// Install the engine into the new root, as the package it's updated as later.
 /// Never as a loose file: one in /usr/local/bin would go before every update.
-fn install_engine(ctx: &Ctx) -> Result<()> {
+fn install_engine(base: Base, ctx: &Ctx) -> Result<()> {
     step("Installing the manifest engine");
+    let (ending, cache) = match base {
+        Base::Arch => (".pkg.tar.zst", "/var/cache/pacman/pkg"),
+        Base::Debian | Base::Ubuntu => (".deb", "/var/cache/apt/archives"),
+        Base::Fedora => (".rpm", "/var/cache/libdnf5"),
+        Base::OpenSuse => (".rpm", "/var/cache/manifest-os"),
+    };
     let package = std::fs::read_dir(ENGINE_PACKAGE)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("manifest-") && n.ends_with(".pkg.tar.zst"));
+        .find(|n| n.starts_with("manifest") && n.ends_with(ending));
     let package = match package {
         Some(p) => p,
-        None if ctx.dry_run => "manifest.pkg.tar.zst".into(),
-        None => bail!("this live system has no engine package in {ENGINE_PACKAGE}"),
+        None if ctx.dry_run => format!("manifest{ending}"),
+        None => bail!("this live system has no engine package for {} in {ENGINE_PACKAGE}", base.name()),
     };
     // The cache keeps it, so there's a version to go back to after an update.
-    ctx.sudo("install", &["-Dm644", "-t", "/mnt/var/cache/pacman/pkg", &format!("{ENGINE_PACKAGE}/{package}")])?;
-    ctx.sudo("arch-chroot", &["/mnt", "pacman", "-U", "--noconfirm", &format!("/var/cache/pacman/pkg/{package}")])
+    ctx.sudo("install", &["-Dm644", "-t", &format!("/mnt{cache}"), &format!("{ENGINE_PACKAGE}/{package}")])?;
+    let install = match base {
+        Base::Arch => "pacman -U --noconfirm",
+        Base::Debian | Base::Ubuntu => "DEBIAN_FRONTEND=noninteractive apt-get -y install",
+        Base::Fedora => "dnf5 -y install",
+        // What it needs is there, and zypper would look at every repository first.
+        Base::OpenSuse => "rpm -U",
+    };
+    ctx.shell(&format!("{IN_ROOT} sh -c '{install} {cache}/{package}'"), true)
 }
 
 /// The code the engine has the person type at the next start, if the computer
@@ -515,7 +547,7 @@ fn run_manifest(answers: Option<&str>, ctx: &Ctx) -> Result<()> {
     // prebuilt paru baked into the ISO, which saves the engine a 20-30 minute
     // source build, and whatever scripts/vm-test.sh kept from earlier runs.
     // pacman takes one only if it's exactly the version it wants. Best-effort.
-    if !ctx.dry_run {
+    if !ctx.dry_run && Path::new("/mnt/etc/pacman.conf").exists() {
         let _ = ctx.shell(
             "mkdir -p /mnt/var/cache/pacman/pkg && \
              cp -n /var/cache/pacman/pkg/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ 2>/dev/null || true",
@@ -527,7 +559,7 @@ fn run_manifest(answers: Option<&str>, ctx: &Ctx) -> Result<()> {
         None => format!("install {STAGED} --before-bedrock"),
     };
     // No terminal to ask on: [`prepare_manifest`] made sure nothing is left to ask.
-    ctx.shell(&format!("arch-chroot /mnt runuser -l installer -c 'manifest {args}' </dev/null"), true)
+    ctx.shell(&format!("{IN_ROOT} runuser -l installer -c 'manifest {args}' </dev/null"), true)
 }
 
 // ---------------------------------------------------------------------------
@@ -536,12 +568,17 @@ fn run_manifest(answers: Option<&str>, ctx: &Ctx) -> Result<()> {
 
 /// On UEFI, put the new system's boot entry first in BootOrder, so a reboot
 /// lands on it even with the install media still attached. Best-effort.
-fn finalize_boot(uefi: bool, ctx: &Ctx) {
+fn finalize_boot(uefi: bool, base: Base, ctx: &Ctx) {
     if !uefi {
         return;
     }
     step("Setting UEFI boot priority");
-    let _ = ctx.shell(BOOT_FIRST, true);
+    let _ = ctx.shell(&boot_first(base.esp()), true);
+}
+
+/// [`BOOT_FIRST`] with the EFI partition where this system has it.
+fn boot_first(esp: &str) -> String {
+    BOOT_FIRST.replace("/mnt/boot", &format!("/mnt{esp}"))
 }
 
 /// By the disk's EFI partition, not by name alone: another Linux beside this

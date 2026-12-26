@@ -25,7 +25,7 @@ fn main() -> Result<()> {
         alongside::check(&disk, beside, &ctx)?;
     }
     let before = alongside::Table::read(&plan.disk);
-    storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, &ctx)?;
+    storage::prepare(&plan.disk, &plan.storage, plan.alongside.as_ref(), uefi, manifest::base::Base::Arch, &ctx)?;
     if std::env::args().nth(2).as_deref() == Some("undo") {
         storage::release(&plan.disk, &ctx);
         alongside::undo(&plan.disk, &before?, &ctx)?;
