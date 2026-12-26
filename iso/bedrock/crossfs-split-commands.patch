@@ -6,7 +6,9 @@ left for the second part, crossfs refused the line, and nothing noticed. Here
 that took away poweroff from /usr/local/sbin; which line it hits, if any, depends
 on the length of all the ones before it.
 
-Goes on top of crossfs-faster.patch. Not sent upstream yet.
+Goes on top of crossfs-faster.patch. Waits for our pull request, which is the
+same change without that one:
+https://github.com/bedrocklinux/bedrocklinux-userland/pull/343
 
 diff --git a/src/crossfs/crossfs.c b/src/crossfs/crossfs.c
 index 7f66ea5..47de0c0 100644
