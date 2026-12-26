@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Serve a VM test's files: serve.py PORT DIRECTORY CACHES
 
-/alpine/..., /debian/..., /ubuntu/..., /fedora/... and /opensuse/... come from CACHES/alpine-cache and so on,
+/alpine/..., /debian/..., /ubuntu/..., /fedora/..., /opensuse/... and /arch/... come from CACHES/alpine-cache and so on,
 and from the distro's own mirror the first time, so a slow
 network costs its minutes once. Package lists are asked for again after three
 days, as the lists the Arch mirror serves are. apk and apt check the signatures
@@ -25,6 +25,7 @@ MIRRORS = {
     "ubuntu": "https://archive.ubuntu.com/ubuntu/",
     "opensuse": "https://download.opensuse.org/",
     "fedora": "https://dl.fedoraproject.org/pub/fedora/linux/",
+    "arch": "https://geo.mirror.pkgbuild.com/",
 }
 port, directory, caches = int(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
 
@@ -33,6 +34,8 @@ def is_list(distro, name):
     """Whether it's a list of packages, which the next one takes the place of."""
     if distro in ("debian", "ubuntu"):
         return name.startswith("dists/") and "/by-hash/" not in name
+    if distro == "arch":
+        return name.endswith(".db") or name.startswith("iso/latest/")
     return name.endswith(("APKINDEX.tar.gz", "repodata/repomd.xml"))
 
 

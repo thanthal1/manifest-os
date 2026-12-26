@@ -106,7 +106,7 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], ue
     step("Checking the manifest");
     let raw = read_manifest(&plan.manifest)?;
     let plan = &settle(plan, &raw, disk, kept, uefi)?;
-    let (manifest, loaded) = prepare_manifest(plan, &raw, kept)?;
+    let (manifest, loaded) = prepare_manifest(plan, &raw, kept, ctx)?;
     let base = loaded.base.distro;
     if base == Base::Arch {
         choose_mirrors(plan.mirror.as_deref(), ctx);
@@ -315,9 +315,16 @@ fn settle(plan: &InstallPlan, raw: &str, disk: Option<&crate::live::Disk>, kept:
 /// Returns the manifest with the choices in it, and what it comes to here with
 /// the answers filled in. The first is what gets installed: the answers stay
 /// apart, for the engine to fill in on the machine.
-fn prepare_manifest(plan: &InstallPlan, raw: &str, kept: &[String]) -> Result<(String, manifest::manifest::Manifest)> {
+fn prepare_manifest(plan: &InstallPlan, raw: &str, kept: &[String], ctx: &Ctx) -> Result<(String, manifest::manifest::Manifest)> {
     let mut doc: serde_json::Value =
         serde_json::from_str(raw).with_context(|| format!("the manifest ({}) is not JSON", plan.manifest))?;
+    // As the front-end showed it, but that a package nobody knew this base doesn't
+    // have comes from Arch too.
+    if let (Some(base), Some(root), false) = (&plan.base, doc.as_object_mut(), ctx.dry_run) {
+        for note in manifest::port::looked_up(root, base)? {
+            println!("  · {note}");
+        }
+    }
     for note in plan.write_into(&mut doc, kept)? {
         println!("  · {note}");
     }
@@ -724,7 +731,7 @@ mod tests {
             let file = dir.join(name);
             std::fs::write(&file, manifest).unwrap();
             let plan = format!(r#"{{"disk":"/dev/null","manifest":"{}"{extra}}}"#, file.display());
-            { let plan: InstallPlan = serde_json::from_str(&plan).unwrap(); read_manifest(&plan.manifest).and_then(|raw| prepare_manifest(&plan, &raw, &[])) }.map_err(|e| format!("{e:#}"))
+            { let plan: InstallPlan = serde_json::from_str(&plan).unwrap(); read_manifest(&plan.manifest).and_then(|raw| prepare_manifest(&plan, &raw, &[], &Ctx::new(true))) }.map_err(|e| format!("{e:#}"))
         };
         let asks = r#"{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"WM","required":true}],"desktop":"{{wm}}"}"#;
 

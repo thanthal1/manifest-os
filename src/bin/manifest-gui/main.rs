@@ -19,7 +19,10 @@ use manifest_os::alongside::{self, Alongside, Room};
 use manifest::follow::{self, Follow, Updates};
 use manifest_os::form::{number_row, value_text, Form};
 use manifest_os::live;
+use manifest::base::{Base, Spec};
+use manifest::describe::Summary;
 use manifest::disk::Wanted;
+use manifest::port::Fit;
 use manifest_os::storage::{self, Filesystem, Storage};
 use manifest_os::ui::{background, info_row, toast};
 use std::path::{Path, PathBuf};
@@ -463,7 +466,7 @@ fn join(wifi: Rc<Wifi>, ssid: &str, pass: Option<String>) {
 /// One bundled manifest, as the engine describes it.
 struct Setup {
     path: PathBuf,
-    summary: Result<manifest::describe::Summary, String>,
+    summary: Result<Summary, String>,
 }
 
 impl Setup {
@@ -629,19 +632,21 @@ fn fetched_page(nav: &adw::NavigationView, setup: &Setup, from: &str) -> adw::Na
     let parts = page_parts(&title, "fetched", &body);
     let next = continue_bar(&parts, "Continue");
     let (nav, path, from) = (nav.clone(), setup.path.clone(), from.to_string());
-    let (survey, hostname) = (summary.survey.clone(), summary.hostname.clone());
+    let summary = summary.clone();
     next.connect_clicked(move |_| {
         let updates = ways[when.selected() as usize % ways.len()];
         let follow = Follow::at(&from, updates).ok().filter(|_| updates != Updates::Off);
-        begin(&nav, &path, follow, &title, &survey, &hostname);
+        begin(&nav, &path, follow, &title, &summary);
     });
     parts.page
 }
 
-/// Go on with a setup: its questions if it has any, or else the disk.
-fn begin(nav: &adw::NavigationView, setup: &Path, follow: Option<Follow>, title: &str, survey: &[Question], hostname: &Option<String>) {
+/// Go on with a setup: to what it's built on.
+fn begin(nav: &adw::NavigationView, setup: &Path, follow: Option<Follow>, title: &str, summary: &Summary) {
     let choices = Choices {
         manifest: setup.to_path_buf(),
+        base: None,
+        moved: false,
         follow,
         answers: serde_json::Map::new(),
         disk: None,
@@ -652,13 +657,100 @@ fn begin(nav: &adw::NavigationView, setup: &Path, follow: Option<Follow>, title:
         storage: Storage::default(),
         account: None,
         hostname: None,
-        setup_hostname: hostname.clone(),
+        setup_hostname: summary.hostname.clone(),
     };
-    if survey.is_empty() {
-        nav.push(&disk_page(nav, choices, Vec::new()));
-    } else {
-        nav.push(&questions_page(nav, title, survey.to_vec(), choices));
+    nav.push(&base_page(nav, title, summary, choices));
+}
+
+/// The distros the system can be built on. Those the setup can't be on are there
+/// too, with why. Under them is what's different with the one that's chosen.
+fn base_page(nav: &adw::NavigationView, title: &str, summary: &Summary, choices: Choices) -> adw::NavigationPage {
+    let body = column();
+    body.append(&heading(
+        "Choose a base",
+        "The distribution the system is built on: its kernel and most of its software come from there. It can't be changed later, but software from the others can be added.",
+    ));
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    list.add_css_class("boxed-list");
+    body.append(&list);
+    let changes = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    body.append(&changes);
+
+    let fits = Rc::new(summary.bases.clone());
+    // One it needs nothing changed for: what it's written for.
+    let first = fits.iter().position(|f| f.problem.is_none() && f.changes.is_empty()).or_else(|| fits.iter().position(|f| f.problem.is_none()));
+    let chosen = Rc::new(Cell::new(first));
+    let show: Rc<dyn Fn()> = {
+        let (fits, chosen, changes) = (fits.clone(), chosen.clone(), changes.clone());
+        Rc::new(move || {
+            while let Some(old) = changes.first_child() {
+                changes.remove(&old);
+            }
+            let Some(fit) = chosen.get().map(|n| &fits[n]).filter(|f| f.base != Base::Arch || !f.changes.is_empty()) else { return };
+            let group = adw::PreferencesGroup::builder().title(format!("This setup on {}", fit.name)).build();
+            for change in &fit.changes {
+                group.add(&info_row(&sentence(change), ""));
+            }
+            if fit.base != Base::Arch {
+                group.add(&info_row("Without System Snapshots and new versions of manifest", NO_REPOSITORY));
+            }
+            changes.append(&group);
+        })
+    };
+    let mut others: Option<gtk::CheckButton> = None;
+    for (n, fit) in fits.iter().enumerate() {
+        let about = fit.problem.as_ref().map_or_else(|| fit.about.to_string(), |p| format!("Not with this setup: {}", plain(p)));
+        let row = info_row(&fit.name, &about);
+        let radio = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
+        radio.set_group(others.as_ref());
+        others.get_or_insert_with(|| radio.clone());
+        radio.set_active(first == Some(n));
+        row.add_prefix(&radio);
+        row.set_activatable_widget(Some(&radio));
+        row.set_sensitive(fit.problem.is_none());
+        let (chosen, show) = (chosen.clone(), show.clone());
+        radio.connect_toggled(move |r| {
+            if r.is_active() {
+                chosen.set(Some(n));
+                show();
+            }
+        });
+        list.append(&row);
     }
+    show();
+
+    let parts = page_parts("Choose a base", "base", &body);
+    let next = continue_bar(&parts, "Continue");
+    next.set_sensitive(first.is_some());
+    let (nav, title, survey) = (nav.clone(), title.to_string(), summary.survey.clone());
+    next.connect_clicked(move |_| {
+        let Some(n) = chosen.get() else { return };
+        let mut choices = choices.clone();
+        choices.base = Some(fits[n].clone());
+        choices.moved = Some(n) != first;
+        if survey.is_empty() {
+            nav.push(&disk_page(&nav, choices, Vec::new()));
+        } else {
+            nav.push(&questions_page(&nav, &title, survey.clone(), choices));
+        }
+    });
+    parts.page
+}
+
+/// Until Manifest OS's own packages come for the other bases too (HANDOFF.md):
+/// assets/base.json has its repository, which is Arch's.
+const NO_REPOSITORY: &str = "Those come from a package repository that's only for Arch so far. Everything else is updated";
+
+/// What the engine says in a log, as text on a page.
+fn plain(text: &str) -> String {
+    text.replace('`', "")
+}
+
+/// [`plain`], from the middle of a line to one of its own.
+fn sentence(text: &str) -> String {
+    let text = plain(text);
+    let mut letters = text.chars();
+    letters.next().map(|first| first.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default()
 }
 
 fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
@@ -674,11 +766,8 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
             }
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             row.set_activatable(true);
-            let (nav, path, title, survey) = (nav.clone(), setup.path.clone(), setup.title(), s.survey.clone());
-            let setup_hostname = s.hostname.clone();
-            row.connect_activated(move |_| {
-                begin(&nav, &path, None, &title, &survey, &setup_hostname);
-            });
+            let (nav, path, title, summary) = (nav.clone(), setup.path.clone(), setup.title(), s.clone());
+            row.connect_activated(move |_| begin(&nav, &path, None, &title, &summary));
         }
         Err(e) => {
             row.set_subtitle(&glib::markup_escape_text(&format!("Can't be installed: {e}")));
@@ -702,6 +791,10 @@ use std::cell::Cell;
 #[derive(Clone)]
 struct Choices {
     manifest: PathBuf,
+    /// What it's built on, once chosen, and whether that's another base than the
+    /// one the setup is written for.
+    base: Option<Fit>,
+    moved: bool,
     /// The repository it's from, if the system is to follow that.
     follow: Option<Follow>,
     answers: Map<String, Value>,
@@ -1421,9 +1514,10 @@ const MASK: &str = "••••••";
 
 impl Choices {
     /// Whether Manifest OS's boot menu can list the systems that stay: only
-    /// GRUB can, and btrfs doesn't start with it.
+    /// GRUB can, which not every system starts with.
     fn menu_lists_others(&self) -> bool {
-        self.plan().storage.kind() != Filesystem::Btrfs
+        let installed = std::fs::read_to_string(&self.manifest).ok().and_then(|raw| self.plan().installed_manifest(&raw, &self.kept).ok());
+        !manifest_os::installer::is_uefi() || installed.is_none_or(|m| m["boot"]["loader"] == "grub")
     }
 
     fn plan(&self) -> manifest_os::plan::InstallPlan {
@@ -1432,6 +1526,7 @@ impl Choices {
             alongside: self.alongside.clone(),
             storage: self.storage.clone(),
             manifest: self.manifest.to_string_lossy().into_owned(),
+            base: self.base.as_ref().filter(|_| self.moved).map(|f| Spec { distro: f.base, ..Spec::default() }),
             account: self.account.clone(),
             hostname: self.hostname.clone(),
             answers: self.answers.clone(),
@@ -1503,6 +1598,10 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
         setup.add(&row);
     }
+    if let Some(base) = &choices.base {
+        let changes: Vec<String> = base.changes.iter().map(|c| sentence(c) + ".").collect();
+        setup.add(&info_row(&format!("Built on {}", base.name), &changes.join(" ")));
+    }
     if let Some(follow) = &choices.follow {
         let how = match follow.updates {
             Updates::Auto => "Changes made there are installed by themselves.",
@@ -1529,7 +1628,7 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
             let how = if choices.menu_lists_others() {
                 format!("A menu lets you choose between Manifest OS and {others}.")
             } else {
-                format!("With btrfs, Manifest OS's menu can't list {others}. Choose that in the computer's own boot menu.")
+                format!("Manifest OS's menu can't list {others}. Choose that in the computer's own boot menu.")
             };
             group.add(&info_row("Starting the computer", &how));
         }

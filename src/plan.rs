@@ -9,7 +9,7 @@
 
 use crate::alongside::Alongside;
 use crate::storage::{Filesystem, Storage};
-use manifest::base::Base;
+use manifest::base::{Base, Spec};
 use manifest::follow::Follow;
 use anyhow::{bail, Context, Result};
 use manifest::disk::Wanted;
@@ -29,7 +29,7 @@ fn put_base_under(manifest: &mut Map<String, Value>) -> Result<()> {
 
 /// The distro a manifest's system is built on.
 fn base_of(manifest: &Map<String, Value>) -> Result<Base> {
-    let spec: manifest::base::Spec = manifest.get("base").map(|b| serde_json::from_value(b.clone())).transpose()?.unwrap_or_default();
+    let spec: Spec = manifest.get("base").map(|b| serde_json::from_value(b.clone())).transpose()?.unwrap_or_default();
     Ok(spec.distro)
 }
 
@@ -64,6 +64,12 @@ pub struct InstallPlan {
     /// as the engine takes it, or the name of one bundled on the ISO
     /// (`/usr/share/manifest-os/examples/<name>.json`).
     pub manifest: String,
+    /// The distro to build the system on, as the manifest's `base` says it:
+    /// `"debian"`. For a setup that leaves that open, which the engine then
+    /// rewrites for it ([`manifest::port`]). Left out, it's as the setup says, or
+    /// Arch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<Spec>,
     /// The repository the installed system is to follow: the manifest's `follow`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
@@ -179,6 +185,10 @@ impl InstallPlan {
         let mut notes = Vec::new();
         let obj = doc.as_object_mut().context("the manifest is not a JSON object")?;
 
+        // Before Manifest OS's own, which knows its bases.
+        if let Some(base) = &self.base {
+            notes.extend(manifest::port::to(obj, base, None)?);
+        }
         put_base_under(obj)?;
 
         if let Some(follow) = &self.follow {
@@ -192,11 +202,16 @@ impl InstallPlan {
         // GRUB can't open an encrypted disk for a kernel that's on it, which it is
         // where the EFI partition isn't /boot. Without UEFI there's a partition for
         // that, and the engine takes GRUB whatever this says.
-        let sealed = self.storage.passphrase.is_some() && base_of(obj)?.esp() != "/boot";
-        if btrfs || sealed {
+        let apart = base_of(obj)?.esp() != "/boot";
+        let sealed = self.storage.passphrase.is_some() && apart;
+        // Nor do those bases' own GRUBs start a kernel that's signed with this
+        // computer's key.
+        let checked = apart && (secure_boot_on || self.secure_boot == Some(true));
+        if btrfs || sealed || checked {
             if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
                 if boot.insert("loader".into(), "systemd-boot".into()).as_ref().and_then(Value::as_str) != Some("systemd-boot") {
-                    notes.push(format!("{} starts with systemd-boot, not GRUB", if btrfs { "btrfs" } else { "an encrypted disk" }));
+                    let what = if btrfs { "btrfs" } else if sealed { "an encrypted disk" } else { "a system with Secure Boot on this base" };
+                    notes.push(format!("{what} starts with systemd-boot, not GRUB"));
                 }
             }
         }
@@ -230,7 +245,7 @@ impl InstallPlan {
         if !kept.is_empty() {
             if let Some(boot) = obj.get_mut("boot").and_then(|b| b.as_object_mut()) {
                 boot.entry("other_systems").or_insert(true.into());
-                notes.push(if btrfs {
+                notes.push(if boot.get("loader") != Some(&"grub".into()) {
                     format!("the boot menu can't list {}: start it from the computer's own boot menu", kept.join(" and "))
                 } else {
                     format!("the boot menu lists {} too", kept.join(" and "))
@@ -420,6 +435,7 @@ mod tests {
             alongside: None,
             storage: Storage::default(),
             manifest: "x".into(),
+            base: None,
             account: Some(Account { username: "ada".into(), password: "pw".into(), full_name: Some("Ada L".into()) }),
             hostname: Some("box".into()),
             answers: serde_json::json!({"editor": "helix", "system.timezone": "UTC"}).as_object().unwrap().clone(),
@@ -438,6 +454,29 @@ mod tests {
         assert_eq!(m["packages"][0], "helix");
         assert_eq!(m["boot"]["loader"], "grub");
         assert_eq!(m["branding"]["name"], "Manifest OS");
+    }
+
+    #[test]
+    fn the_base_is_a_choice() {
+        let raw = r#"{"schema_version":"1.0.0","desktop":"sway","system":{"kernel":"cachy"},"packages":["firefox","adw-gtk-theme"]}"#;
+        let plan: InstallPlan = serde_json::from_str(r#"{"disk":"/dev/x","manifest":"y","base":"debian"}"#).unwrap();
+        let m = plan.installed_manifest(raw, &[]).unwrap();
+        assert_eq!((m["base"].clone(), &m["packages"]), ("debian".into(), &serde_json::json!(["firefox-esr", "arch:adw-gtk-theme"])));
+        assert!(m["system"].get("kernel").is_none() && m["branding"]["name"] == "Manifest OS");
+        // As it goes into the plan's file and out again, a mirror included.
+        let sent = serde_json::to_string(&plan).unwrap();
+        assert_eq!(serde_json::from_str::<InstallPlan>(&sent).unwrap().base, plan.base);
+        // With Secure Boot, and no btrfs to say so, it still doesn't get GRUB.
+        let loader = |plan: &str, on| {
+            let mut doc: Value = serde_json::from_str(raw).unwrap();
+            serde_json::from_str::<InstallPlan>(plan).unwrap().write_into_on(&mut doc, &[], on).unwrap();
+            doc["boot"]["loader"].clone()
+        };
+        assert_eq!(loader(r#"{"disk":"/dev/x","manifest":"y","base":"debian","storage":{"filesystem":"ext4"}}"#, true), "systemd-boot");
+        assert_eq!(loader(r#"{"disk":"/dev/x","manifest":"y","base":"debian","storage":{"filesystem":"ext4"}}"#, false), "grub");
+        assert_eq!(loader(r#"{"disk":"/dev/x","manifest":"y","storage":{"filesystem":"ext4"}}"#, true), "grub");
+        // One made for Arch can't go elsewhere.
+        assert!(plan.installed_manifest(r#"{"schema_version":"1.0.0","base":"arch"}"#, &[]).is_err());
     }
 
     #[test]

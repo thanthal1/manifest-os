@@ -73,11 +73,29 @@ def fill_account(gui, name="Ada Lovelace"):
     gui.fill("Confirm password", PASSWORD)
 
 
-def to_review(gui, setup, disk="Pretend SSD"):
+def base(gui, distro=None):
+    """What it's built on: as it comes, or `distro`."""
+    gui.page("Choose a base")
+    if distro:
+        gui.click("list item", row_of(gui, distro))
+        gui.wait_for(f"{distro} to be chosen", lambda: gui.is_on(gui.one("radio button", row_of(gui, distro))), 3)
+        gui.shot(f"base-{distro.split()[0].lower()}")
+    gui.button("Continue")
+
+
+def row_of(gui, title):
+    """The whole name of the row whose title starts so."""
+    def row():
+        return next((n.get_name() for n in gui.all("list item") if n.get_name().startswith(title)), None)
+    return gui.wait_for(f"a choice called “{title}”", row)
+
+
+def to_review(gui, setup, disk="Pretend SSD", on=None):
     """The short way through: every page as it comes."""
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", setup)
+    base(gui, on)
     gui.page("Questions")
     gui.button("Continue")
     gui.page("Choose a disk")
@@ -95,6 +113,7 @@ def everything(gui):
     gui.page("Choose a setup")
     gui.shot("setups")
     gui.click("list item", "Every Question")
+    base(gui)
     gui.page("Questions")
     gui.fill("Nickname", "ada")
     gui.choose("Favourite colour", 2)
@@ -198,6 +217,7 @@ def elsewhere(gui):
     gui.says("Whoever can change it can then change this computer")
     gui.shot("fetched")
     gui.button("Continue")
+    base(gui)
     gui.page("Questions")
     gui.button("Continue")
     gui.page("Choose a disk")
@@ -229,6 +249,7 @@ def mistakes(gui):
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", "Every Question")
+    base(gui)
     gui.page("Questions")
     gui.button("Continue")
     gui.says("Some answers need another look.")
@@ -298,9 +319,45 @@ def mistakes(gui):
 
 def pick(gui, title):
     """Choose a row by what its title starts with."""
-    def row():
-        return next((n.get_name() for n in gui.all("list item") if n.get_name().startswith(title)), None)
-    gui.click("list item", gui.wait_for(f"a choice called “{title}”", row))
+    gui.click("list item", row_of(gui, title))
+
+
+def bases(gui):
+    """A setup on another distro: which it can be on, and what changes."""
+    install_goes("ok")
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.click("list item", "Niri Scrollable Rice")
+    gui.page("Choose a base")
+    gui.says("Not with this setup: Debian doesn't have Niri")
+    for distro, wanted in ("Arch", True), ("Debian", False), ("Ubuntu", False), ("Fedora", True), ("openSUSE", True):
+        same(f"whether niri can be on {distro}", gui.usable(gui.one("list item", row_of(gui, distro))), wanted)
+    if "This setup on" in gui.everything_said():
+        raise Failed("it says that something changes on the base the setup is written for")
+    gui.shot("niri")
+    gui.button("Back")
+    gui.page("Choose a setup")
+    gui.click("list item", "Sway Station")
+    base(gui, "Debian 13")
+    gui.page("Questions")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.disk("Pretend SSD")
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+    gui.says("Built on Debian 13")
+    gui.says("Debian's own kernel, not cachy.")
+    gui.button("The manifest that will be installed")
+    time.sleep(0.5)
+    gui.shot("review-manifest")
+    if '"base": "debian"' not in gui.everything_said() or '"arch:adw-gtk-theme"' not in gui.everything_said():
+        raise Failed("the manifest on the review page isn't Debian's")
+    gui.erase()
+    gui.page("Installed")
+    same("the base", plan()["base"], {"distro": "debian"})
+    accepted()
 
 
 def beside(gui):
@@ -310,6 +367,7 @@ def beside(gui):
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", "Every Question")
+    base(gui)
     gui.page("Questions")
     gui.fill("Nickname", "ada")
     gui.button("Continue")
@@ -419,6 +477,7 @@ def asks(gui):
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", "For Work")
+    base(gui)
     gui.page("Questions")
     gui.switch("Will it have work files on it?")
     gui.button("Continue")
@@ -453,6 +512,7 @@ def to_review_every_question(gui):
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", "Every Question")
+    base(gui)
     gui.page("Questions")
     gui.fill("Nickname", "ada")
     gui.button("Continue")
@@ -469,6 +529,7 @@ def no_disk(gui):
     gui.button("Install Manifest OS")
     gui.page("Choose a setup")
     gui.click("list item", "Every Question")
+    base(gui)
     gui.page("Questions")
     gui.fill("Nickname", "ada")
     gui.button("Continue")
@@ -717,7 +778,7 @@ def main(name):
         if name.startswith("setup:"):
             setup(gui, name.removeprefix("setup:"))
         else:
-            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks, "elsewhere": elsewhere, "snapshots-follow": snapshots_follow,
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks, "elsewhere": elsewhere, "bases": bases, "snapshots-follow": snapshots_follow,
              "answers": answers, "points": points, "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")

@@ -21,12 +21,24 @@ the answers, all through the engine, never by reading the manifest itself:
 
 | Need | Rust (the `manifest` crate) | Any language |
 |---|---|---|
-| What it builds: name, description, desktop, kernel, strata, package count, survey, and `warnings` to show before installing | `manifest::describe::summary(raw)` | `manifest describe FILE` (JSON on stdout) |
+| What it builds: name, description, desktop, kernel, strata, package count, survey, `warnings` to show before installing, and `bases` (below) | `manifest::describe::summary(raw)` | `manifest describe FILE` (JSON on stdout) |
 | Just the survey questions | `manifest::survey::questions(raw)` | the `survey` field of `manifest describe` |
 | Check answers by the install's own rules | `manifest::survey::check_answers(&questions, &answers)` | `manifest describe FILE --answers a.json`: a `problems` list, and exit code 1 if it isn't empty |
 | Check one answer, as a row is filled in | `manifest::survey::check_answer(&question, &answer)` | |
 | The questions under their headings | `manifest::survey::sections(&questions)` | each question's `section`; a section's questions are consecutive |
 | Which questions are asked, given the answers so far | `manifest::survey::asked(&questions, &answers)` | each question's `when`, which `--answers` applies: a question that isn't asked is never a problem |
+
+`bases` has every distro the system can be built on, for the person to choose from:
+
+```json
+{"base": "debian", "name": "Debian 13", "about": "Changes little for years, apart from fixes",
+ "problem": null, "changes": ["Debian's own kernel, not `cachy`", "…"]}
+```
+
+`problem` says why this setup can't be on that one (show it, dimmed, with the
+reason), and `changes` what's different there from the setup as it's written. The one with
+neither is what it's written for: start from that. Put another choice in the plan's
+`base`.
 
 Each problem names the question's `id` and a `message` a person can read
 ("`blue` must be one of: dark, light"). Put only the asked questions'
@@ -100,6 +112,7 @@ error, so a typo fails loudly instead of being ignored.
 | `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
 | `storage` | How it's laid out. What's left out is as the setup asks for (the manifest's `disk`), or else it's one filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), one on GitHub (`github.com/you/setup`, or a link to the file) or at another web address, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). `manifest::follow::read` gets one from an address. A front-end that shows it first keeps what it got and gives that file's path, so that what's installed is what was reviewed. |
+| `base` | The distro to build the system on, as the manifest's `base` says it: `"debian"`, or `{"distro": "debian", "suite": "sid", "mirror": "…"}`. For a setup that doesn't say one: the engine rewrites it for that base (`manifest::port`), and it's refused for one that's made for another. Left out, it's what the setup says, or Arch. `provision` also looks through that distro's package lists, and takes any package that isn't there from Arch. |
 | `follow` | The repository the installed system is to follow, and what to do when it changes there: the manifest's `follow`, `{"source": "https://github.com/you/setup", "updates": "ask"}`. `manifest::follow::Follow::at(address, updates)` makes it from an address, and fails for one that isn't a repository's. Left out, a manifest from an address is installed once and not followed. Say what `auto` means before someone chooses it: whoever can change the repository can then change the computer, as root. |
 | `secure_boot` | `true` sets the system up to start with Secure Boot on (the manifest's `boot.secure_boot`). Left out, it's done if Secure Boot is on now (`manifest::secureboot::on()`), and then whatever this says: the computer wouldn't start it otherwise. |
 | `account` | The person's account: `username`, `password` and optionally `full_name`. It becomes the manifest's first user, with sudo, and root is locked beside it unless the manifest says what root is. `manifest_os::plan::username_problem` and `hostname_problem` check them as `provision` will. |

@@ -41,7 +41,7 @@ The rules still hold, and every section below follows from them:
 
 The pages, in order:
 
-welcome → network → choose a setup → questions → disk → account → review →
+welcome → network → choose a setup → base → questions → disk → account → review →
 installing → done (or failed)
 
 Every page has a Back button except installing and done. Nothing on the disk

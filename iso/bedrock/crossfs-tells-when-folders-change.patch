@@ -1,0 +1,85 @@
+crossfs: notice when a stratum adds to a folder
+
+A folder in /bedrock/cross can be several strata's together, and its date was the
+first one's. Programs that remember what's in a folder look again when its date
+changes. fontconfig is one: on Ubuntu with an Arch stratum, whose fonts joined
+after the first list was made, no program found them until `fc-cache -f`. The date
+is now the latest of them all, and its nanoseconds are made from every one, so a
+stratum whose folder is older counts too.
+
+Goes on top of the other crossfs patches. Not sent upstream yet.
+
+diff --git a/src/crossfs/crossfs.c b/src/crossfs/crossfs.c
+index 8af3f44..2875006 100644
+--- a/src/crossfs/crossfs.c
++++ b/src/crossfs/crossfs.c
+@@ -1107,6 +1107,50 @@ static inline int stat_first_bpath(struct cfg_entry *cfg, const char *ipath, siz
+ 	return rv;
+ }
+ 
++/*
++ * A directory may be made of those of several strata.  Programs which remember
++ * what is in one, such as fontconfig, look again when its modification time
++ * changes.  Thus, provide the latest of the backing directories' times.
++ *
++ * A stratum's directory may be older than those which are already there.  Mix
++ * all of the times into the nanoseconds such that adding or removing any one of
++ * them is a change, irrelevant of their order.
++ */
++static inline void merge_dir_mtime(struct cfg_entry *cfg, const char *ipath, size_t ipath_len, struct stat *stbuf)
++{
++	if (cfg->back_cnt < 2 || !S_ISDIR(stbuf->st_mode)) {
++		return;
++	}
++
++	time_t latest = 0;
++	unsigned long long mix = 0;
++	size_t dir_cnt = 0;
++	for (size_t i = 0; i < cfg->back_cnt; i++) {
++		char tmp[PATH_MAX];
++		char *bpath = calc_bpath(cfg, &cfg->back[i], ipath,
++			ipath_len, tmp);
++		if (bpath == NULL) {
++			continue;
++		}
++
++		struct stat back;
++		if (fchroot_stat(deref(&cfg->back[i])->root_fd, bpath, &back) < 0 || !S_ISDIR(back.st_mode)) {
++			continue;
++		}
++
++		if (dir_cnt == 0 || back.st_mtim.tv_sec > latest) {
++			latest = back.st_mtim.tv_sec;
++		}
++		mix += (unsigned long long)back.st_mtim.tv_sec * 1000003ULL + (unsigned long long)back.st_mtim.tv_nsec;
++		dir_cnt++;
++	}
++
++	if (dir_cnt > 1) {
++		stbuf->st_mtim.tv_sec = latest;
++		stbuf->st_mtim.tv_nsec = mix % 1000000000ULL;
++	}
++}
++
+ /*
+  * Perform a open() against every bpath and return after the first non-ENOENT
+  * hit.
+@@ -1761,6 +1805,7 @@ static inline int getattr_back(struct cfg_entry *cfg, const char *ipath, size_t
+ 	if (rv < 0) {
+ 		return -errno;
+ 	}
++	merge_dir_mtime(cfg, ipath, ipath_len, stbuf);
+ 
+ 	switch (cfg->filter) {
+ 	case FILTER_BIN:
+@@ -2034,6 +2079,10 @@ static int m_readdir(const char *ipath, void *buf, fuse_fill_dir_t filler,
+ 			default:
+ 				break;
+ 			}
++			if (S_ISDIR(file->stbuf.st_mode) && cfg->back_cnt > 1) {
++				/* Time depends on all backing directories */
++				plus = 0;
++			}
+ 			filter_stat_mode(&file->stbuf);
+ 		}
+ 		if (rv == 0) {

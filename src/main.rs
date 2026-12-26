@@ -36,7 +36,7 @@ enum Command {
         #[arg(conflicts_with = "plan")]
         file: Option<String>,
         /// An install plan as JSON, instead of the manifest and the flags below.
-        #[arg(long, alias = "config", conflicts_with_all = ["disk", "user", "password", "hostname", "answers"])]
+        #[arg(long, alias = "config", conflicts_with_all = ["disk", "base", "user", "password", "hostname", "answers"])]
         plan: Option<PathBuf>,
         /// Write progress events, one JSON object per line, to this file or
         /// pipe (e.g. /dev/fd/3). The log on stdout is unchanged.
@@ -49,6 +49,10 @@ enum Command {
         /// The disk to erase, e.g. /dev/sda.
         #[arg(long)]
         disk: Option<String>,
+        /// The distro to build the system on (debian, ubuntu, fedora, opensuse or
+        /// arch), for a manifest that doesn't say. Its packages get that one's names.
+        #[arg(long)]
+        base: Option<String>,
         /// Your account's username (with --password). Becomes the manifest's
         /// primary user, with sudo.
         #[arg(long)]
@@ -216,7 +220,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Provision {
-            follow, file, plan, events: events_path, disk, user, password, hostname, answers, dry_run, no_reboot } => {
+            follow, file, plan, events: events_path, disk, base, user, password, hostname, answers, dry_run, no_reboot } => {
             if let Some(path) = &events_path {
                 events::open(path).with_context(|| format!("opening the events file {}", path.display()))?;
             }
@@ -243,6 +247,7 @@ fn run() -> Result<()> {
                         alongside: None,
                         storage: Default::default(),
                         manifest,
+                        base: base.map(|b| serde_json::from_value(b.into())).transpose()?,
                         account,
                         hostname,
                         answers: match answers {

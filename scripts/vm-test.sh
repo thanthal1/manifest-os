@@ -22,7 +22,8 @@
 #   --storage JSON  lay the disk out like this: the plan's `storage`
 #                   (docs/front-ends.md). A passphrase is typed at each boot:
 #                   --storage '{"passphrase":"unlock this disk","swap_gb":2}'
-#   --base DISTRO   build the system on DISTRO instead of what the manifest says.
+#   --base DISTRO   build the system on DISTRO: the plan's `base`, for a manifest
+#                   that doesn't say one itself.
 #                   Its packages come from audit-results/DISTRO-cache, once
 #                   they've been downloaded (scripts/vm-test/serve.py)
 #   --beside KIND   put another system on the disk first, and install beside it.
@@ -271,8 +272,6 @@ port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)
 python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" "$base" <<'PY'
 import json, sys
 base = sys.argv[5]
-# What the tests' own packages are called there, and the shorter route to them.
-names = {"debian": {"networkmanager": "network-manager"}, "ubuntu": {"networkmanager": "network-manager"}, **dict.fromkeys(("fedora", "opensuse"), {"networkmanager": "NetworkManager"})}.get(base, {})
 test, setup = (json.load(open(p)) for p in sys.argv[1:3])
 if test != setup:
     boot = setup.setdefault("boot", {"loader": "grub"})
@@ -288,11 +287,14 @@ if not any(s["name"] == "alpine" for s in strata):
 for s in strata:
     if s["distro"] == "alpine":
         s.setdefault("mirror", f"http://10.0.2.2:{sys.argv[4]}/alpine")
-if base != "arch":
-    setup["base"] = {"distro": base, "mirror": f"http://10.0.2.2:{sys.argv[4]}/{base}"}
-    setup["packages"] = [names.get(p, p) for p in setup["packages"]]
+# What a setup needs of Arch elsewhere comes through serve.py too.
+if base != "arch" and test != setup and not any(s["name"] == "arch" for s in strata):
+    strata.append({"name": "arch", "distro": "arch", "mirror": f"http://10.0.2.2:{sys.argv[4]}/arch"})
 json.dump(setup, open(sys.argv[3], "w"), indent=2)
 PY
+# The base is the plan's to say, as the installer does: the engine then puts the
+# setup's packages in its words. By the shorter route to them.
+[[ $base == arch ]] || echo '"base": {"distro": "'"$base"'", "mirror": "http://10.0.2.2:'"$port/$base"'"},' >"$out/http/base"
 # For run.sh: refused only once its answer, a desktop there isn't, is filled in.
 echo '{"schema_version":"1.0.0","survey":[{"id":"wm","type":"text","label":"Desktop","required":true}],"desktop":"{{wm}}"}' >"$out/http/refused.json"
 # And one whose only fault is a package that doesn't exist, which takes the
@@ -390,6 +392,8 @@ grep -Eq "^check strata=.*\\b$base\\b" <<<"$report" || problems+=("no $base stra
 case "$base" in debian | ubuntu) its=/etc/apt ;; fedora) its=/etc/yum.repos.d ;; opensuse) its=/etc/zypp ;; *) its=/etc/pacman.d ;; esac
 grep -q "^check base=$its \$" <<<"$report" || problems+=("something of another distro is on it")
 grep -q '^check from-alpine=1 alpine 0 inactive$' <<<"$report" || problems+=("the package from Alpine didn't arrive")
+grep -Eq '^check from-arch=(none|[1-9][0-9]* of [0-9]+ yes)$' <<<"$report" || problems+=("a package from Arch didn't arrive, or programs can't see its fonts")
+! grep -q '^check keyring=.*:asks' <<<"$report" || problems+=("the first login would ask for a password for the keyring")
 grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
 grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
 grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")
@@ -438,7 +442,8 @@ grep -q "^check root=$filesystem on " <<<"$report" || problems+=("root isn't $fi
 [[ -n $passphrase ]] && encrypted=true || encrypted=false
 grep -q "^check disk=.*\"filesystem\":\"$filesystem\"" <<<"$report" && grep -q "^check disk=.*\"encrypted\":$encrypted,.*\"swap_gb\":" <<<"$report" ||
     problems+=("the manifest doesn't say what the disk is")
-grep -q '^check login-path=2$' <<<"$report" || problems+=("/etc/login.defs doesn't have Bedrock's PATH")
+# openSUSE's login.defs is in /usr/etc, and /etc/environment does it there.
+grep -Eq '^check login-path=1 (2|none)$' <<<"$report" || problems+=("logging in doesn't give Bedrock's PATH")
 swap="$(sed -n 's/^check swap=//p' <<<"$report")"
 [[ $swap == *zram0* ]] || problems+=("no compressed swap")
 [[ -z $(stored swap_gb) ]] || (($(wc -w <<<"$swap") >= 2)) || problems+=("the swap partition isn't in use")

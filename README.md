@@ -8,10 +8,10 @@ release. Features come back here one at a time, each one re-examined against the
 build philosophy below, until this branch can replace `main`.
 
 Manifest OS is a metadistribution built on [`manifest`](https://github.com/thanthal1/manifest): you pick a
-manifest and the installer builds the system it describes. On this branch the
-result is Bedrock Linux: the installer builds the distro the manifest's `base`
-names (Arch unless it says `debian`, `ubuntu`, `fedora` or `opensuse`), lets the engine apply the
-manifest, then converts the finished system into Bedrock, with that distro as
+manifest and a distro to build it on (Arch, Debian, Ubuntu, Fedora or openSUSE), and
+the installer builds the system it describes. On this branch the result is Bedrock
+Linux: the installer builds that distro, lets the engine apply the manifest, with its
+packages' names there and what it lacks from Arch, then converts the finished system into Bedrock, with that distro as
 its first stratum. A manifest's `strata` (Debian, Fedora, Alpine, …)
 join it as equals on the first boot, and so does the distro of any package
 written like `debian:cowsay`.

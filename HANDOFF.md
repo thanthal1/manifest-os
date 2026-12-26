@@ -223,11 +223,39 @@ taken back over the kernel that was running, with a restart after each. Ubuntu w
 the packages of an earlier day and back (`repos.snapshot`), kernel and desktop included.
 Debian's `sid` was only built and set up in a chroot, not started.
 
+**Look at the desktop, not only at the report.** Those runs didn't log in on the screen.
+Doing that later the same day found what the checks had missed: on Debian and Ubuntu
+the login screen shared its console with the text login, SDDM had no X server on Ubuntu,
+the first login asked for a keyring password everywhere but on Arch, and Ubuntu's
+Hyprland can't read our settings. All fixed (Hyprland is refused there), and the VM test
+checks the first three. Seen working since, logged in, with a picture taken: Sway on
+Debian, niri on Fedora, Plasma on openSUSE.
+
 On openSUSE the kernel's package says `%post(kernel-default) scriptlet failed` with
 Secure Boot on: it wants to register SUSE's certificate with root's password, and root is
 locked. The engine signs the kernel with this system's own key, so nothing needs that.
 
-The graphical installer has no choice for it yet: a setup's own `base` counts.
+**Choosing it.** The graphical installer asks after the setup (`base_page`), and
+`provision` takes `--base` or the plan's `base`. It's the engine that moves a setup
+(`src/port.rs` there): Arch's names become the base's, what the base doesn't have comes
+from an Arch stratum, and what only Arch can do goes, each with a sentence for the
+person. So the installer has no list of what works where. Of the bundled setups:
+
+| | Arch | Debian | Ubuntu | Fedora | openSUSE |
+|---|---|---|---|---|---|
+| Sway Station, Catppuccin Plasma | yes | yes | yes | yes | yes |
+| Niri Scrollable Rice | yes | no Niri | no Niri | yes | yes |
+| Tokyo Night August Aurora | yes | no Hyprland | too old a Hyprland | no Hyprland | yes |
+| Project AQUA | yes | made for Arch (`"base": "arch"`) | | | |
+
+A name the tables in the engine's `src/base.rs` don't have is looked up in the distro's lists
+during the install, and comes from Arch if it isn't there. When a new release of a distro
+comes, `cargo test -- --ignored` there checks the tables and these setups against its
+lists.
+
+Plasma pins its app store, Discover, in the taskbar. Only Arch's packages bring it, so
+elsewhere there's an icon with a question mark in that place.
+
 NVIDIA's own driver, other kernels, Android, Windows apps and Secure Boot with
 GRUB are Arch's only, and the engine refuses them elsewhere before the disk is
 touched.
@@ -456,6 +484,7 @@ Not there: sending what changed on a system back to the repository.
 | What one distro has for another (fonts, icons, menu entries, man pages under `/bedrock/cross`) is about 30 times slower to read than the file itself, every time (measured 2026-12-25): crossfs opens the file again for each piece, and drops what Linux had cached at each open. A distro's own programs mostly use their own files, so it's apps from another one that notice. | Fixed on the ISO: `iso/bedrock/crossfs-faster.patch`. A font 548 and 30 µs, all icons 174 and 62 ms, with the same contents. Not sent upstream yet. |
 | Every program starts slower, also a distro's own: `true` takes 720 µs on this laptop against 250 without Bedrock (measured 2026-12-25). Starting one takes ten requests to etcfs and crossfs, for `ld.so.preload`, `ld.so.cache` and the name in `/bedrock/cross/pin/bin`. | Fixed on the ISO: `etcfs-remembers.patch` and `crossfs-start-programs.patch`. Two requests are left and it takes 300 µs. For another distro's program, what `bouncer` and `strat` add went from 263 to 116 µs, with `strat-without-libcap.patch`. The crossfs part needs Linux 6.16. Not sent upstream yet. |
 | crossfs loses a line of its configuration if Linux splits it one or two characters before its end. Here `/usr/local/sbin/poweroff` was missing; which line it hits depends on the length of the others. | Fixed on the ISO: `crossfs-split-commands.patch`. Waits for our [pull request 343](https://github.com/bedrocklinux/bedrocklinux-userland/pull/343) (2026-12-25, branch `crossfs-split-commands`), which has the same change on their current code. |
+| Fonts that a stratum adds may stay unseen until `fc-cache -f`. A folder in `/bedrock/cross` made of several strata's has the first one's date, so fontconfig, which had made its list before, doesn't look again (seen 2026-12-26 on Ubuntu, with a font from Arch). | Fixed on the ISO: `crossfs-tells-when-folders-change.patch`. Not sent upstream yet. |
 | `ls -l` fails for every symlink in `/etc` with "Too many levels of symbolic links". | Fixed on the ISO: `etcfs-symlink-attributes.patch`. Not sent upstream yet. |
 | Starting up is slow in Bedrock's part: 1.5 to 1.9 s with three strata, and about 6600 programs started (measured in a VM, 2026-12-25). Before enabling a stratum it checks each process on the system, one program each, six times: a quarter of a second for each stratum. `brl-repair`, `brl-enable` and `brl-apply` read all of `bedrock.conf` again for each setting. | Fixed on the ISO: `iso/bedrock/start-and-login-faster.patch`. 0.8 s and 3300 programs, with the same mounts and settings. Waits for our [pull request 342](https://github.com/bedrocklinux/bedrocklinux-userland/pull/342). `start-scripts-faster.patch` takes that to 0.5 s and 1700 programs (not sent upstream yet), and the repairing that `bedrock-fix-mounts.service` does once more from 0.53 s to 0.24. |
 | A login shell takes 45 ms in bash and 79 ms in zsh, against 16 ms without Bedrock's part: it runs every stratum's `/etc/profile`, its own a second time, and zsh does it all twice. | Fixed on the ISO by the same patch: 22 and 38 ms, with the same environment. What's left is mostly Arch's own `/etc/profile`, `debuginfod.sh` above all. `start-login-without-subshells.patch` takes off another fifth, and half in fish (not sent upstream yet). |
