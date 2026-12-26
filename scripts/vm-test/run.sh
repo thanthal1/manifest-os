@@ -83,6 +83,7 @@ elif curl -fsS --retry 5 --retry-connrefused "$base/manifest.json" -o /root/vm-t
     cat > /root/plan.json <<EOF
 {"disk": "$disk", $alongside $secure $mirror "storage": $storage, "manifest": "/root/vm-test.json",
  "account": {"username": "tester", "password": "test1234", "full_name": "Test User"}, "hostname": "vmtest",
+ "follow": {"source": "https://github.com/thanthal1/manifest", "path": "examples/sway-pro.json", "every": "week"},
  "answers": {"system.timezone": "Europe/Dublin", "system.keyboard": "gb"}}
 EOF
     # A manifest that can't be installed must be refused with the disk still

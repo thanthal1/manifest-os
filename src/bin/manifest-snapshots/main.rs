@@ -101,6 +101,26 @@ struct View {
     restore_points: Option<u32>,
     #[serde(default)]
     points: Vec<Point>,
+    /// The repository the setup follows.
+    #[serde(default)]
+    follow: Option<Follow>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Follow {
+    /// As a person knows it.
+    place: String,
+    /// `auto`, `ask` or `off`.
+    updates: String,
+    waiting: Option<Waiting>,
+}
+
+/// A newer version that isn't applied.
+#[derive(Clone, Debug, Deserialize)]
+struct Waiting {
+    changes: Vec<String>,
+    /// Why not, if it was to be.
+    problem: Option<String>,
 }
 
 /// What going back, or other answers, would do.
@@ -628,22 +648,7 @@ impl App {
             .build();
         let this = self.clone();
         row.connect_active_notify(move |row| {
-            if this.following.get() {
-                return;
-            }
-            let (this, row, on) = (this.clone(), row.clone(), row.is_active());
-            row.set_sensitive(false);
-            background(move || change(&["pin-versions", if on { "on" } else { "off" }], None, |_| ()), move |done| {
-                row.set_sensitive(true);
-                if let Err(e) = done {
-                    this.following.set(true);
-                    row.set_active(!on);
-                    this.following.set(false);
-                    if !e.is_empty() {
-                        toast(&this.toasts, &e);
-                    }
-                }
-            });
+            this.switched(row, |on| vec!["pin-versions", if on { "on" } else { "off" }]);
         });
         match &view.snapshot {
             Some(day) => {
@@ -654,6 +659,9 @@ impl App {
                 hold.add(&info_row(&format!("Arch's packages are those of {}", day_of(day)), &about));
             }
             None => hold.add(&row),
+        }
+        if let Some(follow) = &view.follow {
+            page.add(&self.follow_group(follow));
         }
         page.add(&hold);
 
@@ -683,6 +691,80 @@ impl App {
         }
         page.add(&list);
         page
+    }
+
+    /// The repository the setup comes from, and what's new there.
+    fn follow_group(self: &Rc<Self>, follow: &Follow) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder()
+            .title("Your Setup")
+            .description("Changes made there come to this computer. What you changed here stays.")
+            .build();
+        let news = match &follow.waiting {
+            None => "Nothing new the last time it was looked at".to_string(),
+            Some(Waiting { problem: Some(p), .. }) => format!("The newest version wasn't installed: {p}"),
+            Some(w) if w.changes.is_empty() => "There's a newer version".into(),
+            Some(w) => format!("There's a newer version, with {}", count(w.changes.len(), "change", "changes")),
+        };
+        let row = info_row(&follow.place, &news);
+        let get = button(if follow.waiting.is_some() { "Install…" } else { "Check Now" });
+        if follow.waiting.is_some() {
+            get.add_css_class("suggested-action");
+        }
+        let (this, waiting) = (self.clone(), follow.waiting.clone());
+        get.connect_clicked(move |_| {
+            let pull = |this: &Rc<Self>| this.run("Getting Your Setup", "Your setup is up to date", vec!["pull".into()]);
+            let Some(w) = &waiting else { return this.check_setup() };
+            let groups = if w.changes.is_empty() { vec![] } else { vec![("What Changes", w.changes.clone())] };
+            let again = this.clone();
+            this.ask_first(
+                "Install the New Version?",
+                "It's a snapshot of its own, so you can go back.".into(),
+                true,
+                groups,
+                ("Install", adw::ResponseAppearance::Suggested),
+                move || pull(&again),
+            );
+        });
+        row.add_suffix(&get);
+        group.add(&row);
+
+        let auto = adw::SwitchRow::builder()
+            .title("Install changes by themselves")
+            .subtitle("Whoever can change the setup there can then change this computer")
+            .active(follow.updates == "auto")
+            .build();
+        let this = self.clone();
+        auto.connect_active_notify(move |row| {
+            this.switched(row, |on| vec!["follow", "--updates", if on { "auto" } else { "ask" }]);
+        });
+        group.add(&auto);
+        group
+    }
+
+    /// Look for a newer version of the setup, changing nothing.
+    fn check_setup(self: &Rc<Self>) {
+        self.run("Looking for Changes", "Looked for changes", vec!["pull".into(), "--check".into()]);
+    }
+
+    /// Have the engine do what a switch says, and put it back if that didn't work.
+    fn switched(self: &Rc<Self>, row: &adw::SwitchRow, args: impl Fn(bool) -> Vec<&'static str>) {
+        if self.following.get() {
+            return;
+        }
+        let (this, row, on) = (self.clone(), row.clone(), row.is_active());
+        let args = args(on);
+        row.set_sensitive(false);
+        background(move || change(&args, None, |_| ()), move |done| {
+            row.set_sensitive(true);
+            if let Err(e) = done {
+                this.following.set(true);
+                row.set_active(!on);
+                this.following.set(false);
+                if !e.is_empty() {
+                    toast(&this.toasts, &e);
+                }
+            }
+        });
     }
 
     fn restore_page(self: &Rc<Self>, view: &View) -> adw::PreferencesPage {
@@ -1119,6 +1201,7 @@ mod tests {
             rolling: vec![],
             restore_points: None,
             points: vec![],
+            follow: None,
         };
         assert_eq!(summary(&view(Some("sway"), 47, &["alpine", "debian", "void"])), "Sway, 47 apps, with Alpine, Debian and Void");
         assert_eq!(summary(&view(None, 1, &["debian"])), "1 app, with Debian");

@@ -367,6 +367,27 @@ line in the manifest that's installed.
 Tested in a VM: a fresh install, to a later day and back, a rolling package that
 needs newer libraries, CachyOS's kernel of that day, and back to the newest.
 
+### A setup on GitHub
+
+A system can follow the repository its setup is from. It's all in the engine
+(`src/follow.rs`, `src/merge.rs`, and "A manifest on GitHub" in its README): getting
+it, looking for changes, bringing them in beside what the system has of its own.
+What the OS does with it:
+
+- The installer takes an address below the list of setups, keeps what it got (so
+  what's reviewed is what's installed), and writes the choice as `follow` into the
+  manifest: the plan's `follow`, or `provision ADDRESS --follow[=auto]`.
+- System Snapshots shows what's new under Updates, installs it, and has the switch
+  for doing that by itself.
+
+Tested in a VM: news with a notification, by hand and by itself, a file changed on
+both sides, going back, a version that fails halfway and the one that mends it, a
+new question, an app from the AUR, pacman at work, and a restart. The notification
+was only seen to be sent, by a stand-in for `notify-send`. A private repository
+needs a key that root has, and wasn't tried.
+
+Not there: sending what changed on a system back to the repository.
+
 ### Found in Bedrock Linux
 
 | In 0.7.31 | Meanwhile |

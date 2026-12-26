@@ -387,6 +387,7 @@ grep -q '^check by-hand= *$' <<<"$report" || problems+=("a new system says it wa
 grep -Eq '^check desktop=(yes snapshots-app=yes|no snapshots-app=no)$' <<<"$report" || problems+=("System Snapshots goes with a desktop, and only with one")
 grep -q '^check engine=manifest 0$' <<<"$report" || problems+=("the engine isn't pacman's alone, so updates won't reach it")
 grep -q '^check online=yes$' <<<"$report" || problems+=("the installed system isn't online")
+grep -q '^check follow=enabled Up to date with ' <<<"$report" || problems+=("the installed system doesn't follow where the plan said its setup is from")
 grep -q '^check history=yes$' <<<"$report" || problems+=("the applied manifest wasn't recorded, so there's no rollback")
 grep -q '^check os-name=Manifest OS$' <<<"$report" || problems+=("os-release doesn't say Manifest OS")
 grep -q '^check fastfetch=OS: Manifest OS' <<<"$report" || problems+=("fastfetch doesn't say Manifest OS")

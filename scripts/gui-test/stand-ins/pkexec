@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Stands in for `pkexec /usr/bin/manifest …`, which System Snapshots runs, with
-a made-up history. /tmp/engine says how it goes: `ok`, `pinned`, `unreadable`, `closed`
+a made-up history. /tmp/engine says how it goes: `ok`, `pinned`, `follows`, `unreadable`, `closed`
 (the password dialog) or `breaks`. What was asked for goes to /out/asked.jsonl."""
 import json
 import os
@@ -40,6 +40,10 @@ else:
                    for n, title, left in ((20, "until you went back", True), (18, "before updating", False), (11, "made by hand", False))],
         "versions": [entry(n, "versions", f"{n} upgraded — linux 7.3.{n - 1}→7.3.{n}") for n in range(20, 0, -1)],
     }
+
+if how == "follows":
+    state.setdefault("follow", {"place": "github.com/ada/setup", "updates": "ask", "commit": "abc1234",
+                                "waiting": {"commit": "f" * 40, "changes": ["+ Apps: krita", "~ Desktop: sway → niri"], "problem": None}})
 
 if args[0] == "__view":
     if how == "unreadable":
@@ -93,6 +97,10 @@ elif args[:2] == ["restore-points", "delete"]:
 elif args[0] == "restore-points":  # use, stay
     for p in state["points"]:
         p["next"] = args[1:] == ["use", p["id"]]
+elif args == ["pull"]:
+    state["follow"]["waiting"] = None
+elif args[:2] == ["follow", "--updates"]:
+    state["follow"]["updates"] = args[2]
 elif args[0] == "pin-versions":
     state["held"] = args[1] == "on"
 json.dump(state, open(STATE, "w"))

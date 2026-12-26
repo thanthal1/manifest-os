@@ -16,6 +16,7 @@ use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
 use manifest_os::alongside::{self, Alongside, Room};
+use manifest::follow::{self, Follow, Updates};
 use manifest_os::form::{number_row, value_text, Form};
 use manifest_os::live;
 use manifest::disk::Wanted;
@@ -513,7 +514,6 @@ fn choose_page(nav: &adw::NavigationView) -> adw::NavigationPage {
             .description(format!("There are no manifests in {}.", dir.display()))
             .build();
         body.append(&empty);
-        return page("Choose a setup", "choose", &body);
     }
 
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
@@ -521,8 +521,144 @@ fn choose_page(nav: &adw::NavigationView) -> adw::NavigationPage {
     for setup in &setups {
         list.append(&setup_row(nav, setup));
     }
+    list.set_visible(!setups.is_empty());
     body.append(&list);
+    body.append(&from_elsewhere(nav));
     page("Choose a setup", "choose", &body)
+}
+
+/// A setup that isn't on the ISO: its address, and a button that gets it.
+fn from_elsewhere(nav: &adw::NavigationView) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("From GitHub")
+        .description("Your own, or one someone shared: github.com/you/setup, or a link to the file.")
+        .build();
+    let address = adw::EntryRow::builder().title("Address").input_purpose(gtk::InputPurpose::Url).build();
+    let get = gtk::Button::builder().label("Get").valign(gtk::Align::Center).sensitive(false).build();
+    address.add_suffix(&get);
+    group.add(&address);
+    let problem = gtk::Label::builder().xalign(0.0).wrap(true).margin_top(6).visible(false).css_classes(["error"]).build();
+    group.add(&problem);
+
+    let (button, wrong) = (get.clone(), problem.clone());
+    address.connect_changed(move |row| {
+        button.set_sensitive(!row.text().trim().is_empty());
+        row.remove_css_class("error");
+        wrong.set_visible(false);
+    });
+    let button = get.clone();
+    address.connect_entry_activated(move |_| button.emit_clicked());
+    let nav = nav.clone();
+    get.connect_clicked(move |button| {
+        let from = address.text().trim().to_string();
+        if from.is_empty() {
+            return;
+        }
+        let (nav, problem, button, address) = (nav.clone(), problem.clone(), button.clone(), address.clone());
+        problem.set_visible(false);
+        button.set_sensitive(false);
+        button.set_label("Getting…");
+        address.set_editable(false);
+        let what = from.clone();
+        background(move || fetched(&what), move |got| {
+            button.set_sensitive(true);
+            button.set_label("Get");
+            address.set_editable(true);
+            match got {
+                Ok(setup) => nav.push(&fetched_page(&nav, &setup, &from)),
+                Err(e) => {
+                    address.add_css_class("error");
+                    problem.set_label(&e);
+                    problem.set_visible(true);
+                }
+            }
+        });
+    });
+    group
+}
+
+/// Get a setup from somewhere else, and keep it: what's reviewed is what gets
+/// installed, even if it changes there meanwhile.
+fn fetched(from: &str) -> Result<Setup, String> {
+    if !follow::is_remote(from) {
+        return Err("That isn't an address. It looks like github.com/you/setup.".into());
+    }
+    let raw = follow::read(from).map_err(|e| format!("Couldn't get it: {e:#}."))?;
+    let summary = manifest::describe::summary(&raw).map_err(|e| format!("It can't be installed: {e:#}."))?;
+    let path = glib::user_runtime_dir().join("manifest-setup.json");
+    std::fs::write(&path, raw).map_err(|e| format!("Couldn't keep it: {e}."))?;
+    Ok(Setup { path, summary: Ok(summary) })
+}
+
+/// What a setup from somewhere else is, and what to do when it changes there.
+fn fetched_page(nav: &adw::NavigationView, setup: &Setup, from: &str) -> adw::NavigationPage {
+    let body = column();
+    let title = setup.title();
+    body.append(&heading(&title, "A setup can change anything on the computer it's installed on, so only use one from someone you trust."));
+    let about = adw::PreferencesGroup::new();
+    let Ok(summary) = &setup.summary else { return page(&title, "fetched", &body) };
+    about.add(&info_row("From", from));
+    let details = [("Author", summary.author.as_str()), ("About", summary.description.as_str())];
+    for (name, text) in details.into_iter().filter(|(_, text)| !text.trim().is_empty()) {
+        about.add(&info_row(name, text));
+    }
+    if let Some(desktop) = &summary.desktop {
+        about.add(&info_row("Desktop", &desktop.name));
+    }
+    body.append(&about);
+
+    let ways = [Updates::Ask, Updates::Auto, Updates::Off];
+    let when = adw::ComboRow::builder()
+        .title("When it changes there")
+        .model(&gtk::StringList::new(&["Tell me", "Install the changes", "Do nothing"]))
+        .build();
+    let says = |n: u32| match n {
+        0 => "A notification says so, and you choose when to install it",
+        1 => "By itself. Whoever can change it can then change this computer",
+        _ => "This computer stays as it is",
+    };
+    when.set_subtitle(says(0));
+    when.connect_selected_notify(move |row| row.set_subtitle(says(row.selected())));
+    let can_follow = Follow::at(from, Updates::Ask).is_ok();
+    if can_follow {
+        let group = adw::PreferencesGroup::builder().title("Changes").build();
+        group.add(&when);
+        body.append(&group);
+    }
+
+    let parts = page_parts(&title, "fetched", &body);
+    let next = continue_bar(&parts, "Continue");
+    let (nav, path, from) = (nav.clone(), setup.path.clone(), from.to_string());
+    let (survey, hostname) = (summary.survey.clone(), summary.hostname.clone());
+    next.connect_clicked(move |_| {
+        let updates = ways[when.selected() as usize % ways.len()];
+        let follow = Follow::at(&from, updates).ok().filter(|_| updates != Updates::Off);
+        begin(&nav, &path, follow, &title, &survey, &hostname);
+    });
+    parts.page
+}
+
+/// Go on with a setup: its questions if it has any, or else the disk.
+fn begin(nav: &adw::NavigationView, setup: &Path, follow: Option<Follow>, title: &str, survey: &[Question], hostname: &Option<String>) {
+    let choices = Choices {
+        manifest: setup.to_path_buf(),
+        follow,
+        answers: serde_json::Map::new(),
+        disk: None,
+        alongside: None,
+        kept: Vec::new(),
+        disk_changed: Default::default(),
+        secure_boot: false,
+        storage: Storage::default(),
+        account: None,
+        hostname: None,
+        setup_hostname: hostname.clone(),
+    };
+    if survey.is_empty() {
+        nav.push(&disk_page(nav, choices, Vec::new()));
+    } else {
+        nav.push(&questions_page(nav, title, survey.to_vec(), choices));
+    }
 }
 
 fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
@@ -541,24 +677,7 @@ fn setup_row(nav: &adw::NavigationView, setup: &Setup) -> adw::ActionRow {
             let (nav, path, title, survey) = (nav.clone(), setup.path.clone(), setup.title(), s.survey.clone());
             let setup_hostname = s.hostname.clone();
             row.connect_activated(move |_| {
-                let choices = Choices {
-                    manifest: path.clone(),
-                    answers: serde_json::Map::new(),
-                    disk: None,
-                    alongside: None,
-                    kept: Vec::new(),
-                    disk_changed: Default::default(),
-                    secure_boot: false,
-                    storage: Storage::default(),
-                    account: None,
-                    hostname: None,
-                    setup_hostname: setup_hostname.clone(),
-                };
-                if survey.is_empty() {
-                    nav.push(&disk_page(&nav, choices, Vec::new()));
-                } else {
-                    nav.push(&questions_page(&nav, &title, survey.clone(), choices));
-                }
+                begin(&nav, &path, None, &title, &survey, &setup_hostname);
             });
         }
         Err(e) => {
@@ -583,6 +702,8 @@ use std::cell::Cell;
 #[derive(Clone)]
 struct Choices {
     manifest: PathBuf,
+    /// The repository it's from, if the system is to follow that.
+    follow: Option<Follow>,
     answers: Map<String, Value>,
     /// The disk to install to, once chosen.
     disk: Option<live::Disk>,
@@ -1317,6 +1438,7 @@ impl Choices {
             // Off here isn't a no to a setup that asks for it.
             secure_boot: self.secure_boot.then_some(true),
             mirror: None,
+            follow: self.follow.clone(),
         }
     }
 }
@@ -1380,6 +1502,13 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         let row = info_row("Before you install", w);
         row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
         setup.add(&row);
+    }
+    if let Some(follow) = &choices.follow {
+        let how = match follow.updates {
+            Updates::Auto => "Changes made there are installed by themselves.",
+            _ => "You're told when it changes there.",
+        };
+        setup.add(&info_row(&format!("From {}", follow.source), how));
     }
     body.append(&setup);
 

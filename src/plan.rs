@@ -9,6 +9,7 @@
 
 use crate::alongside::Alongside;
 use crate::storage::{Filesystem, Storage};
+use manifest::follow::Follow;
 use anyhow::{bail, Context, Result};
 use manifest::disk::Wanted;
 use serde::{Deserialize, Serialize};
@@ -52,9 +53,13 @@ pub struct InstallPlan {
     /// filesystem filling the disk: btrfs where that can start, else ext4.
     #[serde(default, skip_serializing_if = "is_default")]
     pub storage: Storage,
-    /// The manifest to apply: a local path, an http(s) URL, or the name of one
-    /// bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`).
+    /// The manifest to apply: a local path, one on GitHub or at another address,
+    /// as the engine takes it, or the name of one bundled on the ISO
+    /// (`/usr/share/manifest-os/examples/<name>.json`).
     pub manifest: String,
+    /// The repository the installed system is to follow: the manifest's `follow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
     /// The person's account, merged into the manifest's `users` as its first
     /// (primary) user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +174,9 @@ impl InstallPlan {
 
         put_base_under(obj)?;
 
+        if let Some(follow) = &self.follow {
+            obj.insert("follow".into(), serde_json::to_value(follow)?);
+        }
         if !obj.contains_key("boot") {
             obj.insert("boot".into(), serde_json::json!({ "loader": "grub" }));
             notes.push("no bootloader declared: added GRUB".to_string());
@@ -406,6 +414,7 @@ mod tests {
             answers: serde_json::json!({"editor": "helix", "system.timezone": "UTC"}).as_object().unwrap().clone(),
             secure_boot: None,
             mirror: None,
+            follow: None,
         };
         let m = plan.installed_manifest(raw, &[]).unwrap();
         assert_eq!(m["users"][0]["name"], "ada");
@@ -418,6 +427,17 @@ mod tests {
         assert_eq!(m["packages"][0], "helix");
         assert_eq!(m["boot"]["loader"], "grub");
         assert_eq!(m["branding"]["name"], "Manifest OS");
+    }
+
+    #[test]
+    fn a_system_can_follow_where_its_setup_is_from() {
+        let raw = r#"{"schema_version":"1.0.0"}"#;
+        let of = |plan: &str| serde_json::from_str::<InstallPlan>(plan).unwrap().installed_manifest(raw, &[]).unwrap();
+        let m = of(r#"{"disk":"/dev/vda","manifest":"github.com/a/b","follow":{"source":"https://github.com/a/b","updates":"auto"}}"#);
+        let m = manifest::manifest::Manifest::from_str(&m.to_string()).unwrap();
+        assert_eq!(m.follow, Some(Follow::at("github.com/a/b", manifest::follow::Updates::Auto).unwrap()));
+        // Only if someone said so.
+        assert!(of(r#"{"disk":"/dev/vda","manifest":"github.com/a/b"}"#).get("follow").is_none());
     }
 
     #[test]

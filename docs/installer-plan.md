@@ -69,7 +69,10 @@ description, desktop. Still to come:
   package count, strata, Android, Windows apps, Flatpak, and the survey's
   length. A short sentence comes from the setup's own description, never from
   installer text.
-- **Manifests from elsewhere.** A file on a USB stick, or a URL. `main` scanned
+- **Manifests from GitHub** and other addresses: done. Below the list is a field
+  for the address. What's fetched has a page of its own, with who it's by and what
+  to do when it changes there (the plan's `follow`).
+- **Manifests from a USB stick.** `main` scanned
   removable media for `*.json` (`scan_removable_manifests`). See decision D5.
 - **A setup that can't be installed.** It's shown dimmed with the engine's
   error, as now, never hidden.

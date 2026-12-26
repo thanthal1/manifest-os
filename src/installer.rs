@@ -261,17 +261,10 @@ fn manifest_source(choice: &str) -> String {
     }
 }
 
-/// The text of the chosen manifest, downloaded if it's a URL.
+/// The text of the chosen manifest, wherever it is.
 fn read_manifest(choice: &str) -> Result<String> {
-    let raw = if choice.starts_with("http://") || choice.starts_with("https://") {
-        let got = std::process::Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60", "--", choice])
-            .output()
-            .context("running curl")?;
-        if !got.status.success() {
-            bail!("couldn't download the manifest from {choice}: {}", String::from_utf8_lossy(&got.stderr).trim());
-        }
-        String::from_utf8(got.stdout).with_context(|| format!("what's at {choice} isn't text"))?
+    let raw = if manifest::follow::is_remote(choice) {
+        manifest::follow::read(choice)?
     } else {
         let src = manifest_source(choice);
         std::fs::read_to_string(&src).with_context(|| format!("can't read the manifest at {src}"))?

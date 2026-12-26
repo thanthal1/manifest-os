@@ -31,7 +31,8 @@ enum Command {
     /// manifest and --disk, or a single `--plan plan.json`: what every
     /// front-end does. The contract is in docs/front-ends.md.
     Provision {
-        /// The manifest: a local path, an http(s) URL, or a bundled name.
+        /// The manifest: a local path, one on GitHub (`github.com/you/setup`), a
+        /// web address, or a bundled name.
         #[arg(conflicts_with = "plan")]
         file: Option<String>,
         /// An install plan as JSON, instead of the manifest and the flags below.
@@ -41,6 +42,10 @@ enum Command {
         /// pipe (e.g. /dev/fd/3). The log on stdout is unchanged.
         #[arg(long, value_name = "PATH")]
         events: Option<PathBuf>,
+        /// Have the installed system follow it there: say when it changes, or with
+        /// `=auto` apply that too. Not with --plan, which has a field for it.
+        #[arg(long, value_name = "UPDATES", num_args = 0..=1, require_equals = true, default_missing_value = "ask", conflicts_with = "plan")]
+        follow: Option<manifest::follow::Updates>,
         /// The disk to erase, e.g. /dev/sda.
         #[arg(long)]
         disk: Option<String>,
@@ -210,7 +215,8 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Provision { file, plan, events: events_path, disk, user, password, hostname, answers, dry_run, no_reboot } => {
+        Command::Provision {
+            follow, file, plan, events: events_path, disk, user, password, hostname, answers, dry_run, no_reboot } => {
             if let Some(path) = &events_path {
                 events::open(path).with_context(|| format!("opening the events file {}", path.display()))?;
             }
@@ -232,6 +238,7 @@ fn run() -> Result<()> {
                         _ => bail!("--user and --password go together"),
                     };
                     InstallPlan {
+                        follow: follow.map(|u| manifest::follow::Follow::at(&manifest, u)).transpose()?,
                         disk,
                         alongside: None,
                         storage: Default::default(),

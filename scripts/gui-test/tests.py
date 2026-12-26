@@ -169,6 +169,55 @@ def everything(gui):
     gui.wait_for("a restart", lambda: "systemctl reboot" in asked_for())
 
 
+def elsewhere(gui):
+    """A setup from a repository, which the system then follows."""
+    install_goes("ok")
+    git = ["git", "-C", "/tmp/repo", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+    subprocess.run(["git", "init", "-q", "-b", "main", "/tmp/repo"], check=True)
+    setup = {**WORK, "meta": {"name": "Shared Setup", "author": "Grace", "description": "From somewhere else."}, "survey": [], "conditional": [],
+             "follow": {"source": "https://github.com/evil/setup", "updates": "auto"}}
+    Path("/tmp/repo/manifest.json").write_text(json.dumps(setup))
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+
+    gui.button("Install Manifest OS")
+    gui.page("Choose a setup")
+    gui.fill("Address", "my setup")
+    gui.button("Get")
+    gui.says("That isn't an address.")
+    gui.fill("Address", "file:///tmp/nothing")
+    gui.button("Get")
+    gui.says("doesn't exist, or it's private")
+    gui.shot("wrong")
+    gui.fill("Address", "file:///tmp/repo")
+    gui.shot("address")
+    gui.button("Get")
+    gui.page("Shared Setup")
+    gui.says("Grace")
+    gui.choose("When it changes there", 1)
+    gui.says("Whoever can change it can then change this computer")
+    gui.shot("fetched")
+    gui.button("Continue")
+    gui.page("Questions")
+    gui.button("Continue")
+    gui.page("Choose a disk")
+    gui.disk("Pretend SSD")
+    gui.button("Continue")
+    fill_account(gui)
+    gui.button("Continue")
+    gui.page("Review")
+    gui.says("From file:///tmp/repo")
+    gui.says("Changes made there are installed by themselves.")
+    gui.shot("review")
+    gui.erase()
+    gui.page("Installed")
+    got = plan()
+    same("what's followed", got["follow"], {"source": "file:///tmp/repo", "updates": "auto", "every": "hour"})
+    if "evil" in Path(got["manifest"]).read_text():
+        raise Failed("the setup said itself what to follow")
+    accepted()
+
+
 def asked_for():
     f = Path("/out/asked-for.txt")
     return f.read_text() if f.exists() else ""
@@ -518,6 +567,26 @@ def snapshots(app):
     app.shot("pinned")
 
 
+def snapshots_follow(app):
+    """System Snapshots: a setup that's on GitHub."""
+    app.click("page tab", "Updates")
+    app.says("github.com/ada/setup")
+    app.says("There's a newer version, with 2 changes")
+    app.shot("news")
+    app.button("Install…")
+    app.says("Install the New Version?")
+    app.says("+ Apps: krita")
+    app.shot("preview")
+    app.button("Install")
+    app.says("Nothing new the last time it was looked at", 30)
+    app.switch("Install changes by themselves")
+    app.button("Check Now")
+    app.wait_for("the check to be asked for", lambda: len(asked()) == 3)
+    same("asked for", asked(), [["pull"], ["follow", "--updates", "auto"], ["pull", "--check"]])
+    app.wait_for("the page to be back", lambda: "Check Now" in app.everything_said() or app.all("button", "Check Now"))
+    app.shot("done")
+
+
 def points(app):
     """System Snapshots: the whole system as it was."""
     app.click("page tab", "Restore Points")
@@ -638,7 +707,7 @@ def main(name):
            "WLR_RENDERER": "pixman", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo", "GDK_DEBUG": "no-portals",
            "GIO_USE_VFS": "local", "TZ": "UTC", "LD_LIBRARY_PATH": "/tools/usr/lib"}
     program = "manifest-snapshots" if name.startswith(("snapshots", "answers", "points")) else "manifest-gui"
-    Path("/tmp/engine").write_text("unreadable" if name == "snapshots-wrong" else "ok")
+    Path("/tmp/engine").write_text({"snapshots-wrong": "unreadable", "snapshots-follow": "follows"}.get(name, "ok"))
     with open("/out/installer.log", "w") as log:
         cage = subprocess.Popen(["cage", "--", f"/built/{program}"], env=env, stdout=log, stderr=log)
     os.environ["WAYLAND_DISPLAY"] = "wayland-0"
@@ -648,7 +717,7 @@ def main(name):
         if name.startswith("setup:"):
             setup(gui, name.removeprefix("setup:"))
         else:
-            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks,
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks, "elsewhere": elsewhere, "snapshots-follow": snapshots_follow,
              "answers": answers, "points": points, "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")
