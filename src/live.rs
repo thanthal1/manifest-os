@@ -164,11 +164,11 @@ pub fn prepare_wifi(dev: &str) -> Result<String> {
         if Instant::now() >= deadline {
             bail!("iwd doesn't show {dev} as a Wi-Fi station");
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn active(unit: &str) -> bool {
+pub(crate) fn active(unit: &str) -> bool {
     Command::new("systemctl").args(["is-active", "--quiet", unit]).status().map(|s| s.success()).unwrap_or(false)
 }
 
@@ -184,7 +184,7 @@ pub fn wifi_scan(dev: &str) -> Result<Vec<WifiNetwork>> {
         if scanning != Some(true) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
     }
     let ordered = busctl(&["call", IWD, &station, "net.connman.iwd.Station", "GetOrderedNetworks"])?;
     Ok(networks_from(&objects()?, &ordered))
@@ -438,17 +438,16 @@ pub fn disks() -> Result<Vec<Disk>> {
 
 /// The disk at `path` (any name for it, `/dev/disk/by-id/…` included), if
 /// an install can erase it; otherwise why not. `provision` checks this
-/// before touching anything.
-pub fn check_install_disk(path: &str) -> Result<Disk> {
+/// before touching anything. `all` is what [`all_disks`] found.
+pub fn check_install_disk(path: &str, all: &[Disk]) -> Result<Disk> {
     let real = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
-    let all = all_disks()?;
-    let Some(disk) = all.into_iter().find(|d| d.path == real) else {
+    let Some(disk) = all.iter().find(|d| d.path == real) else {
         bail!("{path} isn't a disk on this machine. `manifest-os disks` lists them.");
     };
     if let Some(problem) = &disk.problem {
         bail!("{} can't be installed to: {problem}", disk.title());
     }
-    Ok(disk)
+    Ok(disk.clone())
 }
 
 fn is_live_medium(disk: &Disk) -> bool {
@@ -457,7 +456,9 @@ fn is_live_medium(disk: &Disk) -> bool {
 
 const LIVE_MEDIUM_PROBLEM: &str = "the live system is running from it.";
 
-fn all_disks() -> Result<Vec<Disk>> {
+/// Every disk there is, the live medium included. As root, this mounts each
+/// partition in turn to see what's on it: ask once.
+pub fn all_disks() -> Result<Vec<Disk>> {
     let out = Command::new("lsblk")
         .args(["--json", "--list", "--paths", "--bytes", "--output", "PATH,PKNAME,TYPE,SIZE,MODEL,TRAN,RM,RO,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS"])
         .output()
@@ -468,14 +469,17 @@ fn all_disks() -> Result<Vec<Disk>> {
     let tree: Value = serde_json::from_slice(&out.stdout).context("reading lsblk's output")?;
     let mut disks = disks_from(&tree);
     if is_root() {
-        for disk in &mut disks {
-            if !is_live_medium(disk) {
-                look_into(&mut disk.partitions);
-                disk.systems = systems_on(&disk.partitions);
-                let table = crate::alongside::Table::read(&disk.path).ok();
-                (disk.room, disk.no_room) = crate::alongside::rooms(disk, table.as_ref(), crate::installer::is_uefi());
+        // One may have to spin up first, so not one after the other.
+        std::thread::scope(|scope| {
+            for disk in disks.iter_mut().filter(|d| !is_live_medium(d)) {
+                scope.spawn(|| {
+                    look_into(&mut disk.partitions);
+                    disk.systems = systems_on(&disk.partitions);
+                    let table = crate::alongside::Table::read(&disk.path).ok();
+                    (disk.room, disk.no_room) = crate::alongside::rooms(disk, table.as_ref(), crate::installer::is_uefi());
+                });
             }
-        }
+        });
     }
     Ok(disks)
 }
@@ -599,13 +603,14 @@ fn kind_of(fstype: &str) -> &'static str {
 }
 
 fn is_root() -> bool {
-    Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+    // SAFETY: it only returns a number.
+    unsafe { libc::geteuid() == 0 }
 }
 
 /// Look into each partition that could hold a system: which one it holds, and
 /// how full it is. Each is mounted read-only for it, unless it's mounted.
 fn look_into(partitions: &mut [Partition]) {
-    for (n, p) in partitions.iter_mut().enumerate() {
+    for p in partitions {
         // Not even a journal is replayed: a hibernated Linux still counts on it.
         let options = match p.fstype.as_str() {
             "ntfs" | "f2fs" | "vfat" => "ro",
@@ -618,7 +623,7 @@ fn look_into(partitions: &mut [Partition]) {
             look_at(p, Path::new(&dir));
             continue;
         }
-        let dir = format!("/run/manifest-os/probe-{}-{n}", std::process::id());
+        let dir = format!("/run/manifest-os/probe-{}-{}", std::process::id(), p.path.trim_start_matches("/dev/").replace('/', "_"));
         let _ = std::fs::create_dir_all(&dir);
         if Command::new("mount").args(["-o", options, &p.path, &dir]).output().is_ok_and(|o| o.status.success()) {
             look_at(p, Path::new(&dir));
@@ -630,14 +635,20 @@ fn look_into(partitions: &mut [Partition]) {
 
 fn look_at(p: &mut Partition, root: &Path) {
     p.system = system_in(root);
-    p.used_bytes = Command::new("df")
-        .args(["--block-size=1", "--output=used"])
-        .arg(root)
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1)?.trim().parse().ok());
+    p.used_bytes = used_in(root);
     p.starts_windows = root.join("EFI/Microsoft/Boot/bootmgfw.efi").is_file();
     p.hibernated = p.fstype == "ntfs" && hibernated(root);
+}
+
+/// How much of the filesystem at `root` is used, as `df` has it.
+fn used_in(root: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: `path` ends in a zero, and `stat` is only read if it was filled.
+    let stat = unsafe {
+        let mut stat = std::mem::zeroed::<libc::statvfs>();
+        (libc::statvfs(path.as_ptr(), &mut stat) == 0).then_some(stat)?
+    };
+    Some((stat.f_blocks - stat.f_bfree) * stat.f_frsize)
 }
 
 /// Whether Windows left its memory on this drive to come back to.
@@ -848,6 +859,18 @@ mod tests {
                     "Device": o("/net/connman/iwd/0/3")}
             }
         })
+    }
+
+    #[test]
+    fn what_is_used_is_what_df_says() {
+        let df = |dir: &str| {
+            let out = Command::new("df").args(["--block-size=1", "--output=used", dir]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().nth(1).unwrap().trim().parse::<u64>().unwrap()
+        };
+        // Something may be written in between, though not to all of these.
+        let same = ["/", "/dev/shm", "/sys/fs/cgroup"].iter().filter(|d| used_in(Path::new(d)) == Some(df(d))).count();
+        assert!(same >= 1);
+        assert_eq!(used_in(Path::new("/nonexistent")), None);
     }
 
     #[test]

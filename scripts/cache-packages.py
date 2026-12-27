@@ -30,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -88,7 +89,8 @@ def fastest(mirrorlist):
                              text=True, stdout=subprocess.PIPE).stdout
         return float(got or 0)
     # One at a time: together they'd measure each other.
-    timed = sorted(((speed(s), s) for s in servers), reverse=True)
+    with ThreadPoolExecutor(4) as pool:
+        timed = sorted(zip(pool.map(speed, servers), servers), reverse=True)
     print(f"fastest mirror now: {timed[0][1]} ({timed[0][0] / 1000:.0f} kB/s)", flush=True)
     return [s for _, s in timed]
 

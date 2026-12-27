@@ -25,7 +25,7 @@
 use crate::bedrock;
 use crate::events::{self, stage, step};
 use crate::plan::InstallPlan;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use manifest::base::Base;
 use manifest::exec::Ctx;
 use std::path::Path;
@@ -46,14 +46,15 @@ pub fn execute(plan: &InstallPlan, ctx: &Ctx) -> Result<()> {
     }
     // Refuse the live medium, a partition, a read-only or too-small disk
     // before anything is touched, whichever front-end wrote the plan.
-    let disk = match crate::live::check_install_disk(&plan.disk) {
+    let looked = crate::live::all_disks();
+    let disk = match looked.as_deref().map_err(|e| anyhow!("{e:#}")).and_then(|all| crate::live::check_install_disk(&plan.disk, all)) {
         Ok(disk) => Some(disk),
         // A dry run may name a disk that isn't here.
         Err(_) if ctx.dry_run => None,
         Err(e) => return Err(e),
     };
     let uefi = is_uefi();
-    let kept = crate::live::systems_kept(&crate::live::disks().unwrap_or_default(), &plan.disk, plan.alongside.is_some());
+    let kept = crate::live::systems_kept(&looked.unwrap_or_default(), &plan.disk, plan.alongside.is_some());
     if let Some(problem) = plan.layout_problem(disk.as_ref(), uefi) {
         bail!("the disk can't be laid out like that: {problem}");
     }
@@ -189,7 +190,8 @@ fn ensure_online(ctx: &Ctx) -> Result<()> {
 /// battery boots with a wrong date, and pacman then rejects every signature as
 /// not yet valid. NTP stays off for the install: it can step the clock backward
 /// between `pacman-key --init` and `--populate` and break the keyring.
-/// Best-effort.
+/// Best-effort. The computer's own clock is set in the background: that waits
+/// for a second to begin.
 fn fix_clock(ctx: &Ctx) {
     if ctx.dry_run {
         return;
@@ -201,7 +203,7 @@ fn fix_clock(ctx: &Ctx) {
             d=$(curl -sI --max-time 8 \"$url\" 2>/dev/null | grep -i '^date:' | head -n1 | cut -d' ' -f2-); \
             if [ -n \"$d\" ]; then date -s \"$d\" >/dev/null 2>&1 && break; fi; \
          done; \
-         hwclock --systohc 2>/dev/null || true",
+         hwclock --systohc >/dev/null 2>&1 &",
         true,
     );
     let _ = ctx.shell("printf '  · clock set to '; date -u '+%Y-%m-%d %H:%M:%S UTC'", true);
@@ -256,6 +258,11 @@ fn mirror_script(first: Option<&str>, list: &str) -> String {
 /// An empty live keyring makes pacstrap fail signature checks. Idempotent.
 fn ensure_keyring(ctx: &Ctx) -> Result<()> {
     step("Preparing package keyring");
+    // The live system does this as it starts, and it's active once it's done.
+    if !ctx.dry_run && crate::live::active("pacman-init.service") {
+        println!("  · the live system has prepared it");
+        return Ok(());
+    }
     ctx.sudo("pacman-key", &["--init"])?;
     ctx.sudo("pacman-key", &["--populate", "archlinux"])?;
     Ok(())

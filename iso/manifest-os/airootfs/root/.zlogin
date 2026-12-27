@@ -21,7 +21,7 @@ if [[ $(tty) == "/dev/tty1" && -z "${MANIFEST_NO_WELCOME:-}" ]]; then
         # cage needs a seat. We're root on a VT, so start seatd and use it.
         if ! pgrep -x seatd >/dev/null; then
             seatd >/var/log/seatd.log 2>&1 &
-            sleep 1
+            for _ in {1..250}; do [[ -S /run/seatd.sock ]] && break; sleep 0.02; done
         fi
         export LIBSEAT_BACKEND=seatd
         # GTK's output is only text: keep it, so a broken session leaves a trace.

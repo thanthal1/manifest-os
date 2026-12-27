@@ -17,7 +17,7 @@ fn main() -> Result<()> {
     let path = std::env::args().nth(1).context("which plan?")?;
     let plan: InstallPlan = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let (ctx, uefi) = (Ctx::new(false), installer::is_uefi());
-    let disk = live::check_install_disk(&plan.disk)?;
+    let disk = live::check_install_disk(&plan.disk, &live::all_disks()?)?;
     if let Some(problem) = plan.layout_problem(Some(&disk), uefi) {
         bail!("refused: {problem}");
     }

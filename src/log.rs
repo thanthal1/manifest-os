@@ -11,9 +11,11 @@
 use anyhow::{Context, Result};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 /// Where the log is kept while installing.
 pub const LOG: &str = "/run/manifest-os/install.log";
@@ -49,15 +51,19 @@ pub fn start(path: &Path) -> Result<()> {
     std::thread::spawn(move || {
         let (mut read_end, mut screen) = (read_end, screen);
         let mut buf = [0u8; 8192];
-        while let Ok(n) = read_end.read(&mut buf) {
-            if n == 0 {
-                break;
+        loop {
+            wait_for_more(&read_end);
+            let _copying = COPYING.lock();
+            match read_end.read(&mut buf) {
+                Ok(n) if n > 0 => {
+                    let _ = screen.write_all(&buf[..n]);
+                    let _ = file.write_all(&buf[..n]);
+                }
+                _ => break,
             }
-            let _ = screen.write_all(&buf[..n]);
-            let _ = file.write_all(&buf[..n]);
-            let _ = file.flush();
         }
     });
+    STARTED.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -65,5 +71,34 @@ pub fn start(path: &Path) -> Result<()> {
 pub fn settle() {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    if !STARTED.load(Ordering::Relaxed) {
+        return;
+    }
+    // It has once the pipe is empty and what was last in it is copied. Not
+    // for long, though: something may still be printing.
+    for _ in 0..300 {
+        if COPYING.try_lock().is_ok_and(|_not| waiting_in(1) == 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Held while something from the pipe is copied.
+static COPYING: Mutex<()> = Mutex::new(());
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Wait until there's something to read, or the other end is closed.
+fn wait_for_more(pipe: &File) {
+    let mut one = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: `one` is the one entry it's told of.
+    unsafe { libc::poll(&mut one, 1, -1) };
+}
+
+/// How many bytes are in a pipe, by either end of it.
+fn waiting_in(fd: libc::c_int) -> libc::c_int {
+    let mut n = 0;
+    // SAFETY: it stores a number in `n`.
+    unsafe { libc::ioctl(fd, libc::FIONREAD, &mut n) };
+    n
 }
