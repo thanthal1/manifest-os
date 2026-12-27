@@ -19,7 +19,9 @@ bootmodes=('bios.syslinux'
            'uefi.systemd-boot')
 pacman_conf="pacman.conf"
 airootfs_image_type="squashfs"
-airootfs_image_tool_options=('-comp' 'xz' '-Xbcj' 'x86' '-b' '1M' '-Xdict-size' '1M')
+# About a tenth more than xz takes, and read eight times as fast: everything the
+# live system starts comes out of this.
+airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '19' '-b' '1M')
 # For a test that's thrown away: minutes sooner, and a bigger file.
 if [[ -n ${QUICK_ISO:-} ]]; then
   airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '3' '-b' '256K')
