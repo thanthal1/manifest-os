@@ -102,6 +102,7 @@ scripts/vm-test.sh --bios       # legacy BIOS
 scripts/vm-test.sh --storage '{"passphrase":"unlock this disk","swap_gb":2}'
 scripts/vm-test.sh --secure-boot --beside windows   # with Secure Boot on, next to a stand-in for Windows
 scripts/vm-test.sh --engine ../manifest   # try an engine change before pushing it
+scripts/vm-test.sh --profile    # and what the install was busy with, or waited for
 ```
 
 [`scripts/desktop-test.py`](scripts/desktop-test.py) then uses an installed

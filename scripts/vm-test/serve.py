@@ -58,8 +58,11 @@ def cached(distro, name):
                 if f.is_file() and "by-hash" not in f.parts and f != path and str(f) != part:
                     f.unlink()
         os.replace(part, path)
+        if name.endswith("repodata/repomd.xml"):
+            for f in path.parent.glob("repomd.xml.*"):
+                f.unlink()  # the signature of the one before
     except BaseException:
-        os.unlink(part)
+        pathlib.Path(part).unlink(missing_ok=True)
         raise
     return path
 
@@ -78,6 +81,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             path = cached(distro, name)
         except urllib.error.HTTPError as e:
+            if e.code == 404 and distro == "opensuse" and name.endswith(".rpm"):
+                # Only the newest are there, so the lists kept here are too old.
+                for repo in pathlib.PurePath(name).parents:
+                    for part in (caches / "opensuse-cache" / repo / "repodata").glob("repomd.xml*"):
+                        part.unlink()  # with its signature
             return self.send_error(e.code)
         except OSError as e:
             return self.send_error(502, str(e))

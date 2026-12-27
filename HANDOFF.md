@@ -267,6 +267,47 @@ at no disk. The engine makes the entry itself (`boot::firmware_entry`), and the 
 test checks for it. Installs from before 2026-12-26 start through the fallback
 loader, which works unless another system owns that.
 
+### How long an install takes
+
+The Sway setup in a VM with 4 GB, with the packages from a server on the same
+computer, before and after a round of looking for waste on 2026-12-26:
+
+| Base | Before | After |
+|---|---|---|
+| Ubuntu | 373 s | 136 s |
+| openSUSE | 204 s | 114 s |
+| Fedora | 173 s | 96 s |
+| Arch | 148 s | 108 s |
+| Debian | 415 s | 336 s |
+
+Debian's has about 30 seconds (before) and 170 (after) of waiting for its security
+updates, which the test doesn't keep. Without that and other waits for downloads it's
+about 385 and 165. One run each, so take a few seconds either way as nothing.
+
+What was slow, and what goes for anything added later:
+
+- **Waiting for the disk.** dpkg and rpm have the disk write out each file before the
+  next, 60,000 times on Debian. A system that isn't finished has nothing to lose, so
+  while it's made the engine turns those requests into nothing (`src/unsynced.rs`),
+  and has everything written out once before the boot loader goes on. The
+  installer does it again at the end. Never on a system in use.
+- **One thing after another.** The Arch and Alpine strata are built while the
+  base's own packages install (`brl::begin`). If that fails, the usual step builds
+  them, where its errors are seen.
+- **Many small package runs.** What the boot loader needs is installed with
+  everything else, and zypper installs all in one transaction.
+- **The same thing twice.** With CachyOS's repository, `pacstrap` leaves out the
+  firmware that CachyOS's would replace.
+- **A downloader of our own.** pacman's gets five packages at a time and leaves a
+  mirror that goes quiet. Don't set `XferCommand`: it also waits two seconds
+  for each list without a signature. And don't pass `--disable-download-timeout`
+  where someone waits for it: with a mirror that goes quiet it never ends.
+
+`scripts/vm-test.sh --profile` shows where the time goes, in ten-second steps: the
+processor, the disk, how often it had to write everything out, and which programs ran
+or waited. A build of the engine for debugging, which the VM test uses, takes five
+seconds longer than a release to read Fedora's package names.
+
 ### Secure Boot
 
 The engine's `boot.secure_boot` (`src/secureboot.rs` there explains it): Debian's

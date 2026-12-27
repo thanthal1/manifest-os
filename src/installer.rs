@@ -126,7 +126,7 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], ue
     stage(3);
     let disk_tools = crate::storage::packages(&plan.storage, base);
     match base {
-        Base::Arch => pacstrap(&disk_tools, loaded.repos.snapshot.as_deref(), ctx)?,
+        Base::Arch => pacstrap(&disk_tools, &loaded, ctx)?,
         base => {
             step(&format!("Installing the base system ({})", base.name()));
             manifest::packages::build(&loaded, "/mnt", &disk_tools, None, ctx)?;
@@ -151,7 +151,8 @@ fn run(plan: &InstallPlan, disk: Option<&crate::live::Disk>, kept: &[String], ue
     stage(5);
     bedrock::hijack(base, ctx)?;
 
-    // 6. The boot order.
+    // 6. The boot order. What it starts is on the disk by then, for good.
+    ctx.sudo("sync", &[])?;
     stage(6);
     finalize_boot(uefi, base, ctx);
 
@@ -221,19 +222,20 @@ fn fix_clock(ctx: &Ctx) {
 /// finished.)
 /// `first`, the plan's own mirror, goes before them all, untimed.
 ///
-/// The downloader is the live system's alone: pacstrap doesn't copy
-/// pacman.conf. It does copy the mirror list, which a new system needs one of.
+/// pacstrap copies the list, which a new system needs one of. pacman downloads by
+/// itself, several packages at once, and takes the next mirror when one goes quiet.
+/// (With a command of ours for that, it got one at a time over a new connection each,
+/// and waited two seconds at every list whose signature no mirror has.)
 /// Best-effort.
 fn choose_mirrors(first: Option<&str>, ctx: &Ctx) {
     if ctx.dry_run {
         return;
     }
     step("Choosing package mirrors");
-    let _ = ctx.shell(&mirror_script(first, "/etc/pacman.d/mirrorlist", "/etc/pacman.conf"), true);
+    let _ = ctx.shell(&mirror_script(first, "/etc/pacman.d/mirrorlist"), true);
 }
 
-fn mirror_script(first: Option<&str>, list: &str, conf: &str) -> String {
-    let xfer = "XferCommand = /usr/bin/curl -fL -C - --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 --speed-limit 1 --speed-time 60 -o %o %u";
+fn mirror_script(first: Option<&str>, list: &str) -> String {
     let first = first.map_or(String::new(), |m| format!("printf 'Server = %s\\n' '{}'; ", m.replace('\'', "'\\''")));
     format!(
         "all=$(printf 'Server = https://%s.mirror.pkgbuild.com/$repo/os/$arch\\n' geo fastly; \
@@ -247,8 +249,6 @@ fn mirror_script(first: Option<&str>, list: &str, conf: &str) -> String {
            printf '%s %s %s\\n' \"${{speed:-0}}\" $n \"$line\" \
          ) & done; wait; }} | sort -k1,1nr -k2,2n); \
          {{ {first}printf '%s\\n' \"$timed\" | cut -d' ' -f3-; printf '%s\\n' \"$all\" | tail -n +11; }} > {list}; \
-         sed -i '/^[[:space:]]*XferCommand/d' {conf}; \
-         sed -i '/^\\[options\\]/a {xfer}' {conf}; \
          echo \"  · $(grep -c '^Server' {list}) mirrors to try in turn, the quickest first: $(grep -m1 '^Server' {list} | cut -d/ -f3)\""
     )
 }
@@ -386,10 +386,12 @@ pub const BASE_PACKAGES: [&str; 7] = ["base", "linux", "linux-firmware", "mkinit
 /// file from here only when it's exactly the version it wants.
 pub const ISO_PACKAGE_CACHE: &str = "/usr/share/manifest-os/pkg";
 
-/// Install [`BASE_PACKAGES`] and the disk tools. If the manifest has a `day` for
-/// its packages, these are of that day too: the engine would replace the newest
-/// with them right after.
-fn pacstrap(disk_tools: &[&str], day: Option<&str>, ctx: &Ctx) -> Result<()> {
+/// Install [`BASE_PACKAGES`] and the disk tools, without what the engine would replace
+/// right after. For that reason too, if the manifest has a day for its packages, these
+/// are of that day.
+fn pacstrap(disk_tools: &[&str], manifest: &manifest::manifest::Manifest, ctx: &Ctx) -> Result<()> {
+    let day = manifest.repos.snapshot.as_deref();
+    let later = manifest::packages::not_in_base(manifest)?;
     step("Installing the base system (pacstrap)");
     let mut args = vec!["-K"];
     let conf = "/tmp/manifest-os-pacstrap.conf";
@@ -415,9 +417,10 @@ fn pacstrap(disk_tools: &[&str], day: Option<&str>, ctx: &Ctx) -> Result<()> {
     // Built once, by the engine, when everything that goes in it is there.
     manifest::initramfs::hold("/mnt", ctx)?;
     args.push("/mnt");
-    args.extend(BASE_PACKAGES);
+    args.extend(BASE_PACKAGES.iter().filter(|p| !later.contains(p)));
     args.extend(disk_tools);
-    ctx.sudo("pacstrap", &args)
+    let args: Vec<String> = args.into_iter().map(manifest::exec::quote).collect();
+    ctx.shell(&manifest::strata::retried(&format!("pacstrap {}", args.join(" "))), true)
 }
 
 /// `conf` (a pacman.conf) with its lines for `key` replaced by `dirs`. pacman
@@ -696,9 +699,8 @@ mod tests {
         };
         tool("reflector", "#!/bin/sh\necho '# note'\nfor h in dead fast slow; do echo \"Server = https://$h.org/\\$repo/os/\\$arch\"; done\n");
         tool("curl", "#!/bin/sh\ncase \"$*\" in *//fast.org/extra/os/x86_64/extra.db) printf 90000;; *dead*) printf 0; exit 7;; *) printf 100;; esac\n");
-        std::fs::write(at("conf"), "[options]\nXferCommand = old\n[core]\n").unwrap();
         let run = |first| {
-            let script = mirror_script(first, &at("list"), &at("conf"));
+            let script = mirror_script(first, &at("list"));
             let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
             assert!(std::process::Command::new("sh").args(["-c", &script]).env("PATH", path).status().unwrap().success());
             let list = std::fs::read_to_string(at("list")).unwrap();
@@ -709,8 +711,6 @@ mod tests {
         assert_eq!(run(None), ranked);
         let own = "http://mirror.lan/$repo/os/$arch";
         assert_eq!(run(Some(own))[..2], [own.to_string(), ranked[0].clone()]);
-        let conf = std::fs::read_to_string(at("conf")).unwrap();
-        assert!(conf.starts_with("[options]\nXferCommand = /usr/bin/curl -fL -C -") && conf.matches("XferCommand").count() == 1, "{conf}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

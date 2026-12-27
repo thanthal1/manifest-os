@@ -11,7 +11,7 @@
 #   5. print PASS or FAIL
 #
 #   scripts/vm-test.sh [--bios] [--no-build | --no-iso] [--manifest FILE] [--storage JSON]
-#                      [--base debian|ubuntu|fedora|opensuse] [--beside windows|linux] [--secure-boot] [--engine DIR] [--fresh] [--keep]
+#                      [--base debian|ubuntu|fedora|opensuse] [--beside windows|linux] [--secure-boot] [--engine DIR] [--fresh] [--keep] [--profile]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
@@ -38,6 +38,8 @@
 #                   audit-results/pkg-cache, which keeps those of earlier runs
 #                   and which scripts/cache-packages.py fills ahead of time. Its
 #                   package lists are used too, unless they're over 3 days old
+#   --profile       write down what the install was busy with, or waited for, four
+#                   times a second: scripts/vm-test/profile.py sums it up in profile.txt
 #   --keep          keep the VM disk image afterwards; open it with scripts/vm-open.sh
 #
 # Results, serial logs and (with --keep) the disk go to
@@ -56,6 +58,7 @@ engine=""
 beside=""
 base=arch
 secure=0
+profile=0
 cache="$repo/audit-results/pkg-cache"
 while (($#)); do
     case "$1" in
@@ -70,7 +73,8 @@ while (($#)); do
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
-        -h | --help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --profile) profile=1 ;;
+        -h | --help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -205,9 +209,12 @@ for db in mirror.glob("*/os/x86_64/*.db"):
             if m.name.endswith("/desc"):
                 served.add(t.extractfile(m).read().decode().split("\n", 2)[1])
 cachy = "cachy" in manifest.read_text()
+# An older version of what they do have is no use to anyone.
+bare = lambda file: file.rsplit("-", 3)[0]
+theirs = {bare(name) for name in served}
 for f in sorted(cache.glob("*.pkg.tar.*")):
     name = f.name.removesuffix(".sig")
-    if not name.endswith(".part") and name not in served and (cachy or not name.endswith(("_v3.pkg.tar.zst", "_v4.pkg.tar.zst"))):
+    if not name.endswith(".part") and bare(name) not in theirs and (cachy or not name.endswith(("_v3.pkg.tar.zst", "_v4.pkg.tar.zst"))):
         print(f.name)
 PY
     fi
@@ -268,6 +275,7 @@ run_vm() {
 # host's loopback at 10.0.2.2.
 [[ -n $cache ]] && echo "packages from earlier runs: $cache"
 cp "$here/run.sh" "$out/http/run.sh"
+((!profile)) || cp "$here/profile.py" "$out/http/profile.py"
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" "$base" <<'PY'
 import json, sys
@@ -362,6 +370,10 @@ for i, (title, at) in enumerate(marks):
     print(f"  {nxt - at:7.0f} s  {title}")
 print(f"  {end - ev[0]["at"]:7.0f} s  in all")
 ' <<<"$events" | tee "$out/timing.txt"
+if ((profile)); then
+    sed -n 's/^PROFILE //p' <<<"$log" >"$out/profile.jsonl"
+    python3 -I "$here/profile.py" "$out/profile.jsonl" | tee "$out/profile.txt"
+fi
 
 # ---------------------------------------------------------------------------
 # 3. First boot

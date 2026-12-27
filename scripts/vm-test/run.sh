@@ -110,9 +110,19 @@ EOF
     # Each log line gets the seconds since the install began, so a slow
     # spot in the log shows itself.
     start=$SECONDS
+    profiler=
+    if curl -fsS "$base/profile.py" -o /tmp/profile.py 2>/dev/null; then
+        python3 -I /tmp/profile.py record >/tmp/profile.jsonl &
+        profiler=$!
+    fi
     manifest-os provision --plan /root/plan.json --events /root/events.jsonl --no-reboot 2>&1 |
         while IFS= read -r line; do printf '[+%5d s] %s\n' "$((SECONDS - start))" "$line"; done
     rc=${PIPESTATUS[0]}
+    if [[ -n $profiler ]]; then
+        kill "$profiler"
+        wait "$profiler" 2>/dev/null
+        sed 's/^/PROFILE /' /tmp/profile.jsonl
+    fi
     if [[ -n $keeper ]]; then
         kill "$keeper" 2>/dev/null
         wait "$keeper" 2>/dev/null
