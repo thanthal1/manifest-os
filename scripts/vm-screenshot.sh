@@ -214,7 +214,7 @@ def put(local, remote):
 RESTART_GUI = (
     "pkill -x manifest-gui; pkill -x cage; sleep 1; "
     "export XDG_RUNTIME_DIR=/run/user/0 WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 "
-    "GSK_RENDERER=cairo GDK_BACKEND=wayland LIBSEAT_BACKEND=seatd; "
+    "GSK_RENDERER=cairo GDK_BACKEND=wayland LIBSEAT_BACKEND=seatd MANIFEST_OS_KIOSK=1; "
     "setsid cage -s -- manifest-gui </dev/tty1 >/var/log/manifest-gui.log 2>&1 & sleep 4; pgrep -a cage"
 )
 

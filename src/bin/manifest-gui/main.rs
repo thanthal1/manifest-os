@@ -36,13 +36,19 @@ const APP_ID: &str = "os.manifest.Installer";
 const EXAMPLES: &str = "/usr/share/manifest-os/examples";
 
 fn main() -> glib::ExitCode {
+    // Before GTK looks at the screens.
+    let scaled = manifest_os::screens::scale();
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(build_ui);
+    app.connect_activate(move |app| {
+        if !scaled {
+            apply_hidpi();
+        }
+        build_ui(app);
+    });
     app.run()
 }
 
 fn build_ui(app: &adw::Application) {
-    apply_hidpi();
     let nav = adw::NavigationView::new();
     nav.add(&welcome_page(app, &nav));
     adw::ApplicationWindow::builder()
@@ -55,9 +61,9 @@ fn build_ui(app: &adw::Application) {
         .present();
 }
 
-/// On a high-density panel under a compositor that doesn't scale (cage, on the
-/// live ISO), the installer would be unreadably small. Then scale the font DPI
-/// by the engine's own panel-scale detection. When the compositor already
+/// On a high-density panel under a compositor that doesn't scale and couldn't be
+/// told to ([`manifest_os::screens`]), the installer would be unreadably small.
+/// Then at least scale the text, by the engine's own panel-scale detection. When the compositor already
 /// scales the display (a desktop session), do nothing: scaling again would
 /// make everything too big.
 fn apply_hidpi() {

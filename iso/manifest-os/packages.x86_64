@@ -143,6 +143,7 @@ ubuntu-keyring
 # compositor (seatd gives it a seat), software-rendered when there's no GPU.
 # Fonts and icons are the platform defaults docs/design.md asks for.
 cage
+wlr-randr
 seatd
 gtk4
 libadwaita

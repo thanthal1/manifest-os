@@ -18,6 +18,8 @@ if [[ $(tty) == "/dev/tty1" && -z "${MANIFEST_NO_WELCOME:-}" ]]; then
         mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
         export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1  # no GPU needed
         export GSK_RENDERER=cairo GDK_BACKEND=wayland
+        # Its screens are the installer's to scale (with wlr-randr).
+        export MANIFEST_OS_KIOSK=1
         # cage needs a seat. We're root on a VT, so start seatd and use it.
         if ! pgrep -x seatd >/dev/null; then
             seatd >/var/log/seatd.log 2>&1 &
