@@ -54,7 +54,7 @@ pub fn wait_online(secs: u64) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -774,7 +774,8 @@ pub fn save_to_usb(file: &Path, name: &str, target_disk: &str) -> Vec<(String, S
         if std::fs::create_dir_all(&logs).is_ok() && std::fs::copy(file, logs.join(name)).is_ok() {
             saved.push((part.clone(), format!("logs/{name}")));
         }
-        let _ = Command::new("sync").output();
+        // Not the disk that was being installed to, which can take a while.
+        let _ = Command::new("sync").args(["-f", &dir]).output();
         if mounted_here {
             let _ = Command::new("umount").arg(&dir).output();
             let _ = std::fs::remove_dir(&dir);
