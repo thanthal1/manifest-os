@@ -51,7 +51,7 @@ The logo is the manifest's braces: `{ }`.
   so it fits any theme, light or dark. It never carries a brand colour.
 - **Wordmark:** "Manifest OS" set in the UI font, regular weight, beside or
   under the braces. No custom lettering.
-- **In a terminal:** the plain characters `{ }`, or the ASCII art from `main`'s
+- **In a terminal:** the plain characters `{ }`, or the ASCII art from `arch-reference`'s
   `src/logo.txt`, uncoloured.
 
 ## Layout of the installer

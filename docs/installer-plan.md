@@ -1,6 +1,6 @@
 # The installer: the plan from here
 
-This is the next stretch of work on the `bedrock` branch, written out in
+This is the next stretch of work, written out in
 detail. Where the architecture isn't decided yet, the possible directions are
 listed with what each one costs. Nothing in those lists is chosen yet.
 
@@ -11,7 +11,7 @@ Three documents sit beside this one:
 - [front-ends.md](front-ends.md): the contract every front-end uses. A plan
   goes in, progress events come out, and manifests are shown through the
   engine's `describe` functions.
-- [HANDOFF.md](../HANDOFF.md): the engine gaps and the known drift from `main`.
+- [HANDOFF.md](../HANDOFF.md): the engine gaps and the known drift from `arch-reference`.
 
 ## Where things stand
 
@@ -54,7 +54,7 @@ changes before the review page's button is pressed.
 | Shows | Whether the machine is online. If it isn't, the Wi-Fi networks in range, each with its signal strength and whether it's secured. If there's no Wi-Fi device, a sentence asking for an Ethernet cable. |
 | Skipped when | The machine is already online (wired, or Wi-Fi from the welcome shell). |
 | Writes into the plan | Nothing. The network belongs to the live system, so the installed system's network isn't configured here (see 1.9 and the `network` drift row). |
-| Comes from | Live-system code (the OS's job). On `main` it was `probe.rs`: `is_online`, `wifi_device`, `prepare_wifi` (rfkill, bringing the device up), `scan_wifi`, `connect_wifi`. |
+| Comes from | Live-system code (the OS's job). On `arch-reference` it was `probe.rs`: `is_online`, `wifi_device`, `prepare_wifi` (rfkill, bringing the device up), `scan_wifi`, `connect_wifi`. |
 | Done when | It's online, or the person chooses to go on offline. Going on offline only makes sense once installs can run offline (Part 3). |
 
 Why it's needed even with the base system on the ISO: pacstrap still syncs the
@@ -72,7 +72,7 @@ description, desktop. Still to come:
 - **Manifests from GitHub** and other addresses: done. Below the list is a field
   for the address. What's fetched has a page of its own, with who it's by and what
   to do when it changes there (the plan's `follow`).
-- **Manifests from a USB stick.** `main` scanned
+- **Manifests from a USB stick.** `arch-reference` scanned
   removable media for `*.json` (`scan_removable_manifests`). See decision D5.
 - **A setup that can't be installed.** It's shown dimmed with the engine's
   error, as now, never hidden.
@@ -103,7 +103,7 @@ Decisions: D3 (how a survey is laid out), D4 (when answers are checked).
 | Writes into the plan | `disk`: the device path, for example `/dev/nvme0n1`. `alongside`: where on it, if what's there stays. `storage`: the layout (docs/front-ends.md). |
 | Now | Erases the whole disk, or keeps what's on it ("What's on it now", shown when there's a system to keep: nothing is chosen until the person chooses). Under that, "Layout": encryption, a separate `/home`, a swap partition, all off by default, and the filesystem: btrfs, or ext4 on BIOS and when another system stays, until the person picks one. The layouts are described in `src/storage.rs`. Under that, on UEFI, "Work with Secure Boot": fixed on when the computer has it on, off otherwise. |
 | Later (needed, step 8 below) | RAID1: a plan field, a page option and a VM test, through Bedrock's conversion too. |
-| Comes from | Live-system code. On `main`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
+| Comes from | Live-system code. On `arch-reference`: `list_install_disks`, `disk_layout`, `detect_existing_os_on`, `partition_used_bytes`. |
 
 The page says plainly what will be lost: "Everything on Samsung SSD 980 (1 TB)
 will be erased, including Windows 11." The disk is only named here; it's
@@ -159,7 +159,7 @@ Decision D10: where logs are saved.
 ### 1.9 Settings the installed system needs that no page has yet
 
 Timezone, locale, keyboard layout and the installed system's network
-(static IP, proxy) were plan fields on `main`. They describe the installed
+(static IP, proxy) were plan fields on `arch-reference`. They describe the installed
 system, so they belong to a manifest. Decision D6 covers how they're asked.
 
 ### 1.10 Testing the GUI
@@ -196,7 +196,7 @@ The options were:
    `/run/manifest-os/events.jsonl` and the GUI polls it. Simpler to debug,
    since the file is still there afterwards. Polling adds a little latency.
 3. **In-process.** The GUI links `manifest_os::installer` and runs it on a
-   thread, as `main` did. No process boundary, but a panic or a blocking
+   thread, as `arch-reference` did. No process boundary, but a panic or a blocking
    call reaches the UI, and the GUI stops being "just a front-end" that any
    other front-end could replace.
 
@@ -272,7 +272,7 @@ questions), shows each problem under its row, and focuses the first.
 
 1. **Bundled only.** Simplest, and the only thing a first version needs.
 2. **Removable media.** Any `*.json` on a USB stick shows up in the list,
-   marked as coming from it. `main` did this.
+   marked as coming from it. `arch-reference` did this.
 3. **A URL or a file chooser.** Typed in, or picked. A URL needs the network
    and an answer to "do you trust this?", since a manifest runs hooks as root.
 4. **The marketplace.** Browse published setups. That needs signing and a
@@ -319,7 +319,7 @@ username, password and the computer's name, checked by `manifest_os::plan`
 1. **Locked.** No root password, and the primary user has sudo. Most desktop
    installers do this.
 2. **The same password as the primary user.**
-3. **Its own password**, asked on the account page. `main` asked for one.
+3. **Its own password**, asked on the account page. `arch-reference` asked for one.
 
 Whichever it is, it's a `users` entry in the manifest, not a command the
 installer runs (`configure_root_password` is a drift row).
@@ -328,7 +328,7 @@ installer runs (`configure_root_password` is a drift row).
 "locked": true }` to the staged manifest unless the manifest says what root
 is. The engine (`manifest` 52addd4) locks it only beside a `sudo` user, and
 lets rescue and emergency mode open a root shell without a password
-(`SYSTEMD_SULOGIN_FORCE`), which `main` did with `enable_emergency_recovery`.
+(`SYSTEMD_SULOGIN_FORCE`), which `arch-reference` did with `enable_emergency_recovery`.
 
 ### D8. Which manifest the review page shows
 
@@ -369,7 +369,7 @@ come later, since `Ctx::with_cancel_flag` exists.
 
 1. **Kept on the target** (`/var/log/manifest-os/install.log`) on success.
    On failure, saved wherever the person picks.
-2. **Also copied to a writable USB stick** on failure, automatically. `main`
+2. **Also copied to a writable USB stick** on failure, automatically. `arch-reference`
    did this (`writable_removable_mounts`).
 3. **Shown, with a copy button.** Nothing is written anywhere.
 
@@ -409,7 +409,7 @@ live ISO's own installer, in a VM, isn't automated yet.
 3. **Fluent.** Handles plurals and grammar better, but GTK and the desktop
    don't use it.
 
-`main` had its own table (`i18n.rs`).
+`arch-reference` had its own table (`i18n.rs`).
 
 ---
 
@@ -555,11 +555,11 @@ Each of these gets its own section in this document when work on it starts.
    updates from its own repository (HANDOFF.md, "Updates"), and
    System Snapshots is in every setup with a desktop. If D6 picks option 2, timezone, locale and keyboard live
    here.
-2. **The rest of `main`'s drift, one row at a time:** autologin
+2. **The rest of `arch-reference`'s drift, one row at a time:** autologin
    and network. Each becomes an engine feature, then a field
    the installer writes. The list is in HANDOFF.md under "Known drift".
 3. **The remaining disk feature:** RAID1. It's the OS's job, and adds a plan
-   field and an option on the disk page. `main` has working code for it.
+   field and an option on the disk page. `arch-reference` has working code for it.
 4. **The TUI**, on the same contract: plan in, events out, describe for
    manifests. If D2 picks option 2 or 4, it shares the live-system code.
 5. **The rest of System Snapshots** (HANDOFF.md says what it lacks), **packaging,
@@ -615,7 +615,7 @@ Each step ends with the VM test passing and a commit.
    btrfs is the default where it can be. It uses systemd-boot and needs UEFI, because Bedrock and GRUB don't
    work together on it. `scripts/vm-test.sh --storage` tests a layout. Still
    to do before a release: RAID1. Installing beside another system is done
-   (HANDOFF.md, "Beside another system"). Port RAID1 from `main`'s
+   (HANDOFF.md, "Beside another system"). Port RAID1 from `arch-reference`'s
    `installer.rs` (`setup_raid1`), not its manifest work (`install_nvidia_driver`,
    `install_printing`, `configure_autologin`).
 9. **Bedrock's settings** (2.1). Done: the `bedrock` block.

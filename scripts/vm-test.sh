@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The bedrock branch's test loop, in one command:
+# The test loop, in one command:
 #
 #   1. build both binaries and the ISO (the ISO build needs sudo)
 #   2. boot the ISO in QEMU and install Manifest OS onto a blank disk,

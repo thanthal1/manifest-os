@@ -4,8 +4,9 @@
 > Snapshot for picking this project up cold. Last updated 2026-07-25.
 > Repo: https://github.com/thanthal1/manifest-os
 
-> **On the `bedrock` branch:** this file still maps `main`, the working
-> Arch-based release, because that's what the rewrite ports from. The rewrite's
+> **Much of this file still maps the Arch-based version** on the
+> [`arch-reference`](https://github.com/thanthal1/manifest-os/tree/arch-reference)
+> branch, because that's what the rewrite on `main` ports from. The rewrite's
 > own status is in [README.md](README.md#where-the-rewrite-is), and its plan in
 > [docs/installer-plan.md](docs/installer-plan.md). The engine gaps
 > it has found are below, under [Engine gaps found by the
@@ -77,7 +78,7 @@ manifest, and nothing new should become it:
 |---|---|
 | `/var/lib/manifest-os/history` | **The manifest**, and every one before it. |
 | `/etc/manifest-os/system.json` | A view: a capture of what the machine has now, refreshed after every package change. It can't see files, themes or keybindings. Good for comparing, never for rebuilding. |
-| `/etc/manifest-install.json` | Gone on `bedrock`. `main` leaves the staged manifest there and its Settings app reads it. |
+| `/etc/manifest-install.json` | Gone. `arch-reference` leaves the staged manifest there and its Settings app reads it. |
 
 What a person changes by hand, an app installed with `pacman` say, isn't in the
 manifest until it's saved: `manifest diff` shows it, `manifest snapshot` writes it
@@ -131,7 +132,7 @@ On a bare window manager the engine starts what asks for a password
 River, Wayfire and xmonad, whose stock configs leave no way to. There the app can
 look but not change anything until a config of your own runs `manifest-session`.
 
-Not ported from `main`'s app, each for a reason:
+Not ported from `arch-reference`'s app, each for a reason:
 
 | Page | What it needs first |
 |---|---|
@@ -143,7 +144,7 @@ Not ported from `main`'s app, each for a reason:
 ### NVIDIA
 
 `"system": { "nvidia": "auto" }` in `assets/base.json`, and nothing else here: the
-engine reads the card and picks the driver (its README, "NVIDIA cards"). `main`
+engine reads the card and picks the driver (its README, "NVIDIA cards"). `arch-reference`
 asked with a switch and always installed one driver, which cards before the GTX 16
 can't use. Someone who wants nouveau says so in their setup.
 
@@ -163,19 +164,19 @@ the installer only writing the field into the staged manifest:
 
 | Step | Should become |
 |---|---|
-| `create_account`, `create_extra_users`, `configure_root_password` | Done on `bedrock` for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
-| `install_nvidia_driver` | Done on `bedrock`: the engine's `system.nvidia`. The base manifest says `"auto"`, so a setup with a desktop gets the driver its card takes. See [NVIDIA](#nvidia). |
-| `install_printing` | Done on `bedrock`: the engine's `system.printing`. The base manifest says `"auto"`, so a setup with a desktop can print. |
+| `create_account`, `create_extra_users`, `configure_root_password` | Done for the account and root: the installer writes the account (with its `full_name`) and a locked root into `users`. Extra users are still to come. |
+| `install_nvidia_driver` | Done: the engine's `system.nvidia`. The base manifest says `"auto"`, so a setup with a desktop gets the driver its card takes. See [NVIDIA](#nvidia). |
+| `install_printing` | Done: the engine's `system.printing`. The base manifest says `"auto"`, so a setup with a desktop can print. |
 | `configure_autologin` | a `login` field |
 | `run_post_install_script` | `post_install` |
-| `brand_system` (os-release, logo, fastfetch config) | Done on `bedrock`: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
+| `brand_system` (os-release, logo, fastfetch config) | Done: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
 | `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
-| `configure_updates` | Done on `bedrock`: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
-| `stage_desktop_app` | Done on `bedrock`: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
-| `enable_dual_boot` (os-prober) | Done on `bedrock`: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
+| `configure_updates` | Done: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
+| `stage_desktop_app` | Done: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
+| `enable_dual_boot` (os-prober) | Done: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
 | `execute`, when an install fails with Secure Boot on: `mokutil --revoke-import` | an engine command that forgets the key it queued. The engine queued it, so it should take it back. |
-| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | Done on `bedrock`: the base manifest asks for restore points, and the engine says they need btrfs. See [Restore points](#restore-points). |
+| `Storage::suggested_filesystem` picks btrfs, and `plan.rs` writes `system.restore_points` to match | Done: the base manifest asks for restore points, and the engine says they need btrfs. See [Restore points](#restore-points). |
 | `choose_mirrors`, whose list pacstrap copies to the installed system, a plan's own `mirror` included | a mirrors field, which the engine doesn't have yet. The live system's list is the installer's; the installed one's is the manifest's. |
 
 When you touch one of these, move it into the engine instead of extending it here.
@@ -378,7 +379,7 @@ The plan's `alongside` keeps what's on the disk (`src/alongside.rs`, whose
 header has the rules that keep it safe). Manifest OS goes into free space, or
 into room made by shrinking an NTFS, ext4 or btrfs partition, and gets an EFI
 partition of its own: Windows's is about 100 MB, too small for our kernels
-(`main` reused it). The other system's partitions are never written to, but the
+(`arch-reference` reused it). The other system's partitions are never written to, but the
 one that shrinks. UEFI and GPT only. Not with btrfs, whose systemd-boot can't
 start anything outside its own EFI partition.
 
@@ -434,7 +435,7 @@ host name and `lp` hangs. **No real printer has been tried yet.**
 
 ### Engine gaps found by the rewrite
 
-Each gap is something the `bedrock` branch needed that a manifest can't say yet.
+Each gap is something the rewrite needed that a manifest can't say yet.
 Per the build philosophy, each gets fixed in [`manifest`](https://github.com/thanthal1/manifest),
 not worked around here.
 
@@ -460,7 +461,7 @@ that were changed by hand.
 It comes from the release with the tag `repo` on `thanthal1/manifest`, which
 `assets/base.json` names under `repos.custom`, so every installed system has
 it. An install needs that address to answer, as it does Arch's mirrors.
-`manifest-os`'s own `repo` release is a different one: it serves `main`'s
+`manifest-os`'s own `repo` release is a different one: it serves `arch-reference`'s
 packages to the systems that have them.
 
 To publish a new version, in `manifest`, with everything committed and pushed:
@@ -478,7 +479,7 @@ signature (`repos::sig_level`), only the packages'. **Never stop signing the lis
 pacman keeps the old signature and would refuse every later list. Tried in a VM.
 
 Empty `dist/repo` first, or the older packages go up again too. The key was
-made on 2026-12-23 and replaces `main`'s, which signs nothing here. The private
+made on 2026-12-23 and replaces `arch-reference`'s, which signs nothing here. The private
 half is never in a repository. If it's lost, installed systems need the new
 public key in their manifest before they can update the engine again.
 
@@ -1207,7 +1208,7 @@ the always-on ISO builder + package cache; ephemeral `review-*`/`audit-*`/
 1. `cargo build --bin manifest && cargo test --lib && cargo clippy` — and for
    anything generating shell, pipe it through `sh -n`:
    `./target/debug/manifest __script <name> | sh -n`.
-2. Bump `pkgrel` in [`packaging/pkg/PKGBUILD`](https://github.com/thanthal1/manifest-os/blob/main/packaging/pkg/PKGBUILD), commit,
+2. Bump `pkgrel` in [`packaging/pkg/PKGBUILD`](https://github.com/thanthal1/manifest-os/blob/arch-reference/packaging/pkg/PKGBUILD), commit,
    push (work happens **on `main`**).
 3. Build the packages on Arch (natively on the new machine; historically in the
    `manifest-build` VM). Source tarball from `git archive`, **not** the working
@@ -1231,10 +1232,10 @@ the always-on ISO builder + package cache; ephemeral `review-*`/`audit-*`/
 
 ## Known gaps / next steps
 
-- **Marketplace review pipeline** ([`marketplace/`](https://github.com/thanthal1/manifest-os/tree/main/marketplace)): scanner +
+- **Marketplace review pipeline** ([`marketplace/`](https://github.com/thanthal1/manifest-os/tree/arch-reference/marketplace)): scanner +
   web UI + package cache are **done + verified**; the live **`server.py`** (UI →
   boot a VM → test with the cache) is a **WIP draft, unverified** — pick-up list
-  in [`marketplace/SERVER-TODO.md`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/SERVER-TODO.md). Still to build:
+  in [`marketplace/SERVER-TODO.md`](https://github.com/thanthal1/manifest-os/blob/arch-reference/marketplace/SERVER-TODO.md). Still to build:
   stage-2 behavioural capture (outbound conns / listeners / fs-diff), resource
   pinning + manifest signing at approval.
 - ~~**Android/Waydroid**~~ — **done** (0.1.0-40), confirmed on real HW. Image

@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "meta": {
     "name": "vm-test",
-    "description": "The smallest useful system for the bedrock branch's VM test: a console-only install that reports on its first boot whether it came up as Bedrock Linux, then powers off. Later boots stay up.",
+    "description": "The smallest useful system for the VM test: a console-only install that reports on its first boot whether it came up as Bedrock Linux, then powers off. Later boots stay up.",
     "tags": [
       "test"
     ]

@@ -2,14 +2,15 @@
 
 > *Declare it. Share it. Deploy it.*
 
-**This is the `bedrock` branch: Manifest OS rebuilt from an almost empty start,
-on [Bedrock Linux](https://bedrocklinux.org).** `main` is the working Arch-based
-release. Features come back here one at a time, each one re-examined against the
-build philosophy below, until this branch can replace `main`.
+**Manifest OS, rebuilt from an almost empty start on
+[Bedrock Linux](https://bedrocklinux.org).** The Arch-based version before it is
+kept on the [`arch-reference`](https://github.com/thanthal1/manifest-os/tree/arch-reference)
+branch, as a reference for the features that aren't here yet. They come back one
+at a time, each one re-examined against the build philosophy below.
 
 Manifest OS is a metadistribution built on [`manifest`](https://github.com/thanthal1/manifest): you pick a
 manifest and a distro to build it on (Arch, Debian, Ubuntu, Fedora or openSUSE), and
-the installer builds the system it describes. On this branch the result is Bedrock
+the installer builds the system it describes. The result is Bedrock
 Linux: the installer builds that distro, lets the engine apply the manifest, with its
 packages' names there and what it lacks from Arch, then converts the finished system into Bedrock, with that distro as
 its first stratum. A manifest's `strata` (Debian, Fedora, Alpine, …)
@@ -134,7 +135,7 @@ have yet. It's part of every install with a desktop.
 1. **More of the base manifest** (`assets/base.json`, which has the branding and
    Bedrock's boot menu setting, compressed swap, clock sync, SSD trimming,
    NVIDIA's driver, printing and System Snapshots so far), layered under every chosen setup.
-2. **The rest of `main`'s drift, row by row**: autologin and
+2. **The rest of `arch-reference`'s drift, row by row**: autologin and
    network. Each becomes an engine feature, then a line in the
    installer that writes the field. The list is in
    [HANDOFF.md](HANDOFF.md#known-drift-installer-steps-that-should-be-manifest-fields).
@@ -151,7 +152,7 @@ have yet. It's part of every install with a desktop.
    account has sudo), and a review that shows the manifest as it will be
    installed. Then it runs `provision` and follows its progress events to
    a done or failed page. The install log is kept on the installed system
-   and copied to any writable USB stick. Next comes the TUI. `main`'s pages are a
+   and copied to any writable USB stick. Next comes the TUI. `arch-reference`'s pages are a
    reference (`git show main:src/bin/manifest-gui/main.rs`), not a port:
    they ran the install in-process. `scripts/vm-screenshot.sh` boots the
    ISO and screenshots the installer, pressing keys, clicking, typing and
@@ -165,7 +166,7 @@ How Manifest OS's own screens look, and why they stay plain, is in
 [docs/design.md](docs/design.md). How a front-end runs an install (a JSON plan
 in, progress events out) is in [docs/front-ends.md](docs/front-ends.md).
 
-The engine gaps this branch has found so far are tracked in
+The engine gaps the rewrite has found so far are tracked in
 [HANDOFF.md](HANDOFF.md#engine-gaps-found-by-the-rewrite).
 
 ## Building
