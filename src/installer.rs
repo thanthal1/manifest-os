@@ -335,6 +335,9 @@ fn prepare_manifest(plan: &InstallPlan, raw: &str, kept: &[String], ctx: &Ctx) -
     for note in plan.write_into(&mut doc, kept)? {
         println!("  · {note}");
     }
+    if let Some(note) = plan.write_wifi_into(&mut doc, crate::live::joined_wifi().as_ref()) {
+        println!("  · {note}");
+    }
     let text = serde_json::to_string_pretty(&doc)?;
     let loaded = manifest::load::load(&text, &plan.answers, false)
         .and_then(|loaded| manifest::install::check(&loaded.manifest).map(|()| loaded.manifest))

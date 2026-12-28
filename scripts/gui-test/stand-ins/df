@@ -1,2 +1,0 @@
-#!/bin/sh
-printf 'Used\n60000000000\n'

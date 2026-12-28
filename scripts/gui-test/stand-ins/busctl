@@ -1,0 +1,9 @@
+#!/bin/sh
+# iwd, on a network called what /tmp/on-wifi says.
+[ -e /tmp/on-wifi ] || exit 1
+cat <<JSON
+{"type":"a{oa{sa{sv}}}","data":[{
+"/net/connman/iwd/0/3":{"net.connman.iwd.Station":{"ConnectedNetwork":{"type":"o","data":"/net/connman/iwd/0/3/x"}}},
+"/net/connman/iwd/0/3/x":{"net.connman.iwd.Network":{"Name":{"type":"s","data":"$(cat /tmp/on-wifi)"},"Type":{"type":"s","data":"psk"}}}
+}]}
+JSON

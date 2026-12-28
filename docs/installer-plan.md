@@ -53,7 +53,7 @@ changes before the review page's button is pressed.
 |---|---|
 | Shows | Whether the machine is online. If it isn't, the Wi-Fi networks in range, each with its signal strength and whether it's secured. If there's no Wi-Fi device, a sentence asking for an Ethernet cable. |
 | Skipped when | The machine is already online (wired, or Wi-Fi from the welcome shell). |
-| Writes into the plan | Nothing. The network belongs to the live system, so the installed system's network isn't configured here (see 1.9 and the `network` drift row). |
+| Writes into the plan | Nothing. A Wi-Fi network that's joined goes along to the installed system, unless it's switched off on the review page (`keep_wifi`). Static IP and proxy: see 1.9 and the `network` drift row. |
 | Comes from | Live-system code (the OS's job). On `arch-reference` it was `probe.rs`: `is_online`, `wifi_device`, `prepare_wifi` (rfkill, bringing the device up), `scan_wifi`, `connect_wifi`. |
 | Done when | It's online, or the person chooses to go on offline. Going on offline only makes sense once installs can run offline (Part 3). |
 

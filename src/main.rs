@@ -256,6 +256,7 @@ fn run() -> Result<()> {
                         },
                         secure_boot: None,
                         mirror: None,
+                        keep_wifi: None,
                     }
                 }
             };

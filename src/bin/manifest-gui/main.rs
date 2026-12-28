@@ -664,6 +664,8 @@ fn begin(nav: &adw::NavigationView, setup: &Path, follow: Option<Follow>, title:
         account: None,
         hostname: None,
         setup_hostname: summary.hostname.clone(),
+        wifi: None,
+        forget_wifi: Default::default(),
     };
     nav.push(&base_page(nav, title, summary, choices));
 }
@@ -822,6 +824,10 @@ struct Choices {
     hostname: Option<String>,
     /// The setup's own computer name, to suggest.
     setup_hostname: Option<String>,
+    /// The Wi-Fi network this computer is on, and whether the installed system is to
+    /// go without it.
+    wifi: Option<live::JoinedWifi>,
+    forget_wifi: Rc<Cell<bool>>,
 }
 
 /// The setup's survey, drawn and checked by the engine's rules: questions
@@ -1540,18 +1546,20 @@ impl Choices {
             secure_boot: self.secure_boot.then_some(true),
             mirror: None,
             follow: self.follow.clone(),
+            keep_wifi: self.forget_wifi.get().then_some(false),
         }
     }
 }
 
 /// The manifest as it will be installed (docs/installer-plan.md, D8), with
-/// the password and every `secret` answer hidden.
+/// the passwords and every `secret` answer hidden.
 fn shown_manifest(choices: &Choices, questions: &[Question]) -> Result<String, String> {
     let raw = std::fs::read_to_string(&choices.manifest)
         .map_err(|e| format!("Can't read {}: {e}", choices.manifest.display()))?;
     let mut m = choices.plan().installed_manifest(&raw, &choices.kept).map_err(|e| format!("{e:#}"))?;
-    if let Some(users) = m.get_mut("users").and_then(Value::as_array_mut) {
-        for u in users.iter_mut().filter_map(Value::as_object_mut) {
+    choices.plan().write_wifi_into(&mut m, choices.wifi.as_ref());
+    for at in ["/users", "/network/wifi"] {
+        for u in m.pointer_mut(at).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
             if u.contains_key("password") {
                 u.insert("password".into(), MASK.into());
             }
@@ -1563,6 +1571,13 @@ fn shown_manifest(choices: &Choices, questions: &[Question]) -> Result<String, S
         }
     }
     Ok(serde_json::to_string_pretty(&m).unwrap_or_default())
+}
+
+/// Whether the engine would still say this of the manifest that's installed, which
+/// the setup alone gave a reason to.
+fn still_warned(installed: Option<&str>, warning: &str) -> bool {
+    let installed = installed.and_then(|text| manifest::manifest::Manifest::from_str(text).ok());
+    installed.is_none_or(|m| manifest::advice::warnings(&m).iter().any(|w| w == warning))
 }
 
 fn mask_strings(v: &mut Value, secret: &str) {
@@ -1589,7 +1604,9 @@ fn answer_text(q: &Question, v: &Value) -> String {
 /// Everything chosen, and the manifest that will be installed. The button
 /// erases the disk: once the install starts it can't be stopped (D9), and
 /// the page says so first.
-fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Question>) -> adw::NavigationPage {
+fn review_page(nav: &adw::NavigationView, mut choices: Choices, questions: Vec<Question>) -> adw::NavigationPage {
+    choices.wifi = live::joined_wifi();
+    let shown = shown_manifest(&choices, &questions);
     let body = column();
     body.append(&heading("Review", "Check what will be installed. Nothing has been changed yet."));
 
@@ -1599,10 +1616,14 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
 
     let setup = adw::PreferencesGroup::builder().title("Setup").build();
     setup.add(&info_row(&setup_name, summary.as_ref().map(|s| s.description.as_str()).unwrap_or_default()));
+    // What the choices take care of is only said while they do.
+    let mut warned: Vec<(String, adw::ActionRow)> = Vec::new();
     for w in summary.iter().flat_map(|s| &s.warnings) {
         let row = info_row("Before you install", w);
         row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+        row.set_visible(still_warned(shown.as_deref().ok(), w));
         setup.add(&row);
+        warned.push((w.clone(), row));
     }
     if let Some(base) = &choices.base {
         let changes: Vec<String> = base.changes.iter().map(|c| sentence(c) + ".").collect();
@@ -1654,6 +1675,24 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         body.append(&group);
     }
 
+    let keep_wifi = choices.wifi.as_ref().map(|joined| {
+        let group = adw::PreferencesGroup::builder().title("Wi-Fi").build();
+        let row = adw::SwitchRow::builder().title(format!("Join {} by itself", joined.ssid)).use_markup(false).build();
+        match &joined.entry {
+            Ok(_) => {
+                row.set_subtitle("The installed system gets this network and its password, so you don't have to join it again.");
+                row.set_active(!choices.forget_wifi.get());
+            }
+            Err(why) => {
+                row.set_subtitle(&format!("Not possible: {why}. Join it again on the installed system."));
+                row.set_sensitive(false);
+            }
+        }
+        group.add(&row);
+        body.append(&group);
+        row
+    });
+
     let asked = survey::asked(&questions, &choices.answers);
     let answered: Vec<(&Question, &Value)> = questions
         .iter()
@@ -1669,7 +1708,6 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
         body.append(&group);
     }
 
-    let shown = shown_manifest(&choices, &questions);
     match &shown {
         Ok(text) => {
             let json = gtk::Label::builder().label(text).xalign(0.0).yalign(0.0).selectable(true).build();
@@ -1685,6 +1723,17 @@ fn review_page(nav: &adw::NavigationView, choices: Choices, questions: Vec<Quest
                 .child(&scroller)
                 .build();
             body.append(&expander);
+            if let Some(row) = keep_wifi {
+                let (choices, questions) = (choices.clone(), questions.clone());
+                row.connect_active_notify(move |row| {
+                    choices.forget_wifi.set(!row.is_active());
+                    let shown = shown_manifest(&choices, &questions).ok();
+                    json.set_label(shown.as_deref().unwrap_or_default());
+                    for (w, row) in &warned {
+                        row.set_visible(still_warned(shown.as_deref(), w));
+                    }
+                });
+            }
         }
         Err(e) => {
             let problem = gtk::Label::builder()

@@ -53,7 +53,7 @@ does that. `src/form.rs` draws the questions for both apps.
 
 Before an install, a front-end checks that the machine is online and, if it
 isn't, offers Wi-Fi; then it lists the disks to install to. This is the live system only: nothing here configures the
-installed system. Live-system code lives in `manifest_os::live`, and each
+installed system, though it gets the Wi-Fi network from here (the plan's `keep_wifi`). Live-system code lives in `manifest_os::live`, and each
 function is also a command that prints JSON:
 
 | Need | Rust (`manifest_os::live`) | Any language |
@@ -70,6 +70,8 @@ function is also a command that prints JSON:
 - A password is read from standard input, never from an argument, so it
   doesn't show in the process list. iwd keeps it in its own file (mode 0600)
   on the live system. A wrong one isn't kept.
+- `joined_wifi()` (Rust only, as root) is the network it's on, as the installed
+  system will get it, or why that can't be. It holds the password: don't show it.
 - Joined but not online (`"online":false`) is possible: no DHCP yet, or a
   captive portal.
 - The disk the live system runs from isn't in `disks`. A disk that can't be
@@ -109,6 +111,7 @@ error, so a typo fails loudly instead of being ignored.
 |---|---|
 | `disk` | The whole disk to install to. It's **erased**, unless `alongside` is there. |
 | `mirror` | A package mirror to try before the others, as pacman writes one: `http://mirror.lan/$repo/os/$arch`. |
+| `keep_wifi` | `false` keeps the Wi-Fi network this computer is on out of the installed system. Left out, `provision` writes it into the manifest's `network.wifi` with its password, and the installed system joins it by itself. Show that before installing. An enterprise network can't go along; the log says so. |
 | `alongside` | Keep what's on the disk. `{"shrink": "/dev/nvme0n1p3", "gb": 80}` makes that partition 80 GB smaller and installs in the room; `{}` installs in the largest free space. Take the choices from the disk's `room`. Not with btrfs. |
 | `storage` | How it's laid out. What's left out is as the setup asks for (the manifest's `disk`), or else it's one filesystem filling the disk. See below. |
 | `manifest` | A path (anything with a `/` or ending in `.json`), one on GitHub (`github.com/you/setup`, or a link to the file) or at another web address, or the name of a manifest bundled on the ISO (`/usr/share/manifest-os/examples/<name>.json`). `manifest::follow::read` gets one from an address. A front-end that shows it first keeps what it got and gives that file's path, so that what's installed is what was reviewed. |

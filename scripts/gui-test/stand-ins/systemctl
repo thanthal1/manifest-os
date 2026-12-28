@@ -1,2 +1,4 @@
 #!/bin/sh
 echo "$(basename "$0") $*" >>/out/asked-for.txt
+# The live system has iwd, and a system where someone tries things NetworkManager.
+[ "$*" != "is-active --quiet NetworkManager" ] || [ ! -e /tmp/on-wifi ]

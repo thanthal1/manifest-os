@@ -56,7 +56,7 @@ def tools():
     return TOOLS
 
 
-def sandbox(out, built, brought, firmware):
+def sandbox(out, built, brought, firmware, root=False):
     """The command that runs something with nothing real to break."""
     args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin",
@@ -66,6 +66,9 @@ def sandbox(out, built, brought, firmware):
             "--bind", out, "/out"]
     if firmware == "uefi":
         args += ["--dir", "/sys/firmware/efi"]
+    if root:
+        # In here only: the installer looks into disks when it's root.
+        args += ["--uid", "0", "--gid", "0"]
     path = "/test/stand-ins:/usr/bin"
     if brought:
         args += ["--ro-bind", brought, "/tools"]
@@ -81,7 +84,7 @@ def run(name, firmware, results, built, brought):
     began = time.monotonic()
     with open(out / "test.log", "w") as log:
         try:
-            code = subprocess.run([*sandbox(out, built, brought, firmware), "dbus-run-session", "--",
+            code = subprocess.run([*sandbox(out, built, brought, firmware, name == "beside"), "dbus-run-session", "--",
                                    "python3", "-I", "-W", "ignore", "/test/tests.py", name],
                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=LONGEST).returncode
         except subprocess.TimeoutExpired:
@@ -98,7 +101,7 @@ def main():
     opt = ap.parse_args()
     # Every bundled setup gets a test of its own.
     setups = [f"setup:{p.stem}" for p in sorted(EXAMPLES.glob("*.json"))]
-    tests = {"everything": "uefi", "beside": "uefi", "asks": "uefi", "elsewhere": "uefi", "bases": "uefi", "mistakes": "bios", "offline": "bios", "failures": "bios", "no-disk": "bios",
+    tests = {"everything": "uefi", "beside": "uefi", "asks": "uefi", "elsewhere": "uefi", "bases": "uefi", "mistakes": "bios", "offline": "bios", "wifi": "uefi", "failures": "bios", "no-disk": "bios",
              "answers": "uefi", "points": "uefi", "snapshots": "uefi", "snapshots-wrong": "uefi", "snapshots-follow": "uefi",
              **{s: "uefi" for s in setups}}
     if opt.list:

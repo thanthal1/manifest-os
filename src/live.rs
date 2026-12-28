@@ -4,7 +4,8 @@
 //!
 //! This is the OS's own job (the live environment), not a manifest's: nothing
 //! here configures the installed system. A Wi-Fi network joined here is known
-//! to the live system only.
+//! to the live system only, until the install writes it into the manifest
+//! ([`joined_wifi`]).
 //!
 //! Every function is also a `manifest-os` command that prints JSON
 //! (`manifest-os network --json`, `manifest-os wifi scan --json`,
@@ -17,6 +18,7 @@
 
 use crate::alongside::Room;
 use anyhow::{anyhow, bail, Context, Result};
+use manifest::wifi;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -135,6 +137,9 @@ pub fn bars(dbm: i32) -> u8 {
 
 const IWD: &str = "net.connman.iwd";
 
+/// Where iwd keeps the networks it knows.
+const IWD_NETWORKS: &str = "/var/lib/iwd";
+
 /// Gets a Wi-Fi device ready to scan: iwd running, soft rfkill blocks cleared
 /// (many laptops ship with the radio off), the link up, and iwd showing it as
 /// a station. Fails with a sentence for a person when the radio is turned off
@@ -212,7 +217,7 @@ pub fn wifi_connect(dev: &str, ssid: &str, passphrase: Option<&str>) -> Result<b
             if !(8..=63).contains(&pass.len()) {
                 bail!("A Wi-Fi password is 8 to 63 characters long.");
             }
-            let file = Path::new("/var/lib/iwd").join(format!("{}.psk", iwd_file_name(ssid)));
+            let file = Path::new(IWD_NETWORKS).join(format!("{}.psk", wifi::file_name(ssid)));
             write_private(&file, &psk_file(pass)).with_context(|| format!("writing {}", file.display()))?;
             written = Some(file);
         }
@@ -234,19 +239,62 @@ pub fn wifi_connect(dev: &str, ssid: &str, passphrase: Option<&str>) -> Result<b
     Ok(wait_online(20))
 }
 
-/// The file name iwd gives a network's settings: the SSID itself when it's
-/// only letters, digits, spaces, `-` and `_`, and otherwise `=` and the SSID
-/// in hex.
-pub fn iwd_file_name(ssid: &str) -> String {
-    if !ssid.is_empty() && ssid.chars().all(|c| c.is_ascii_alphanumeric() || " -_".contains(c)) {
-        ssid.to_string()
-    } else {
-        format!("={}", ssid.bytes().map(|b| format!("{b:02x}")).collect::<String>())
-    }
+fn psk_file(passphrase: &str) -> String {
+    format!("[Security]\nPassphrase={}\n", wifi::value(passphrase))
 }
 
-fn psk_file(passphrase: &str) -> String {
-    format!("[Security]\nPassphrase={passphrase}\n")
+/// The Wi-Fi network this live system is on.
+#[derive(Clone, PartialEq)]
+pub struct JoinedWifi {
+    pub ssid: String,
+    /// It as an entry of a manifest's `network.wifi`, with its password, or why a
+    /// manifest can't have it, as a person would read it.
+    pub entry: Result<Value, String>,
+}
+
+/// The network this computer is on, with what an installed system needs to join it.
+/// `None` without one, and where iwd doesn't manage Wi-Fi, which is anywhere but on
+/// the live system. Has to be root to read the password.
+pub fn joined_wifi() -> Option<JoinedWifi> {
+    // Asking iwd for something would start it.
+    if active("NetworkManager") || !active("iwd") {
+        return None;
+    }
+    let (ssid, security) = connected(&objects().ok()?)?;
+    let file = Path::new(IWD_NETWORKS).join(format!("{}.{security}", wifi::file_name(&ssid)));
+    let entry = std::fs::read_to_string(file).map_err(|e| format!("its settings can't be read: {e}"));
+    Some(JoinedWifi { entry: entry.and_then(|text| wifi_entry(&ssid, &security, &text)), ssid })
+}
+
+/// The name and type of the network iwd is connected to.
+fn connected(objects: &Value) -> Option<(String, String)> {
+    objects.as_object()?.keys().find_map(|path| {
+        let net = prop(objects, path, "net.connman.iwd.Station", "ConnectedNetwork")?.as_str()?;
+        let of = |name| Some(prop(objects, net, "net.connman.iwd.Network", name)?.as_str()?.to_string());
+        Some((of("Name")?, of("Type")?))
+    })
+}
+
+/// What iwd keeps about a network, as an entry of `network.wifi`.
+fn wifi_entry(ssid: &str, security: &str, settings: &str) -> Result<Value, String> {
+    let get = |key: &str| settings.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(wifi::plain);
+    let mut entry = serde_json::json!({ "ssid": ssid });
+    match security {
+        "open" => entry["open"] = true.into(),
+        "psk" => {
+            let password = get("Passphrase").or_else(|| get("PreSharedKey"));
+            entry["password"] = password.ok_or("its password isn't in iwd's settings")?.into();
+        }
+        "8021x" => return Err("it's an enterprise network, which a setup can't describe yet".into()),
+        other => return Err(format!("a setup can't describe a network with {other} security")),
+    }
+    if get("Hidden").is_some_and(|h| h == "true") {
+        entry["hidden"] = true.into();
+    }
+    // An install mustn't fail over this.
+    let network = serde_json::from_value(serde_json::json!({ "wifi": [entry] })).map_err(|e| e.to_string())?;
+    wifi::check(&network).map_err(|e| e.to_string())?;
+    Ok(entry)
 }
 
 fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
@@ -934,9 +982,32 @@ mod tests {
 
     #[test]
     fn iwd_names_its_files_like_this() {
-        assert_eq!(iwd_file_name("Home Net_5G-2"), "Home Net_5G-2");
-        assert_eq!(iwd_file_name("café"), "=636166c3a9");
-        assert_eq!(iwd_file_name("a/b"), "=612f62");
+        assert_eq!(wifi::file_name("Home Net_5G-2"), "Home Net_5G-2");
+        assert_eq!(wifi::file_name("café"), "=636166c3a9");
+        assert_eq!(wifi::file_name("a/b"), "=612f62");
+    }
+
+    #[test]
+    fn what_iwd_knows_is_what_the_installed_system_gets() {
+        // As iwd leaves the file once it has joined.
+        let saved = "[Security]\nPreSharedKey=0123\nPassphrase=\\sa\\\\b=1;c\nSAE-PT-Group19=45\n";
+        assert_eq!(wifi_entry("Home", "psk", saved), Ok(json!({"ssid": "Home", "password": " a\\b=1;c"})));
+        let key = "0f".repeat(32);
+        assert_eq!(wifi_entry("Home", "psk", &format!("[Security]\nPreSharedKey={key}\n")), Ok(json!({"ssid": "Home", "password": key})));
+        assert_eq!(wifi_entry("Guests", "open", "[Settings]\nHidden=true\n"), Ok(json!({"ssid": "Guests", "open": true, "hidden": true})));
+        for (security, settings) in [("psk", ""), ("psk", "[Security]\nPassphrase=short\n"), ("8021x", ""), ("wep", "")] {
+            assert!(wifi_entry("Home", security, settings).is_err(), "{security}");
+        }
+        // What's typed here is read back the same.
+        assert_eq!(wifi_entry("Home", "psk", &psk_file(" two\\n words")), Ok(json!({"ssid": "Home", "password": " two\\n words"})));
+    }
+
+    #[test]
+    fn the_network_its_on_is_found() {
+        let mut all = objects();
+        assert_eq!(connected(&all), None);
+        all["/net/connman/iwd/0/3"]["net.connman.iwd.Station"]["ConnectedNetwork"] = json!({"type": "o", "data": "/net/connman/iwd/0/3/686f6d65_psk"});
+        assert_eq!(connected(&all), Some(("home".into(), "psk".into())));
     }
 
     #[test]

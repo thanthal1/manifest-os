@@ -8,6 +8,7 @@
 //! philosophy in README.md: fix the engine, not the OS.
 
 use crate::alongside::Alongside;
+use crate::live::JoinedWifi;
 use crate::storage::{Filesystem, Storage};
 use manifest::base::{Base, Spec};
 use manifest::follow::Follow;
@@ -93,6 +94,10 @@ pub struct InstallPlan {
     /// (`http://mirror.lan/$repo/os/$arch`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<String>,
+    /// Whether the installed system joins the Wi-Fi network the live one is on, by
+    /// itself and with its password. Left out, it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_wifi: Option<bool>,
 }
 
 fn is_default(storage: &Storage) -> bool {
@@ -306,6 +311,23 @@ impl InstallPlan {
         Ok(notes)
     }
 
+    /// Write the Wi-Fi network this computer is on into a manifest too, unless the
+    /// plan says not to. Returns what that does, as a sentence. It's apart from
+    /// [`InstallPlan::write_into`] because it's about the live system.
+    pub fn write_wifi_into(&self, doc: &mut Value, joined: Option<&JoinedWifi>) -> Option<String> {
+        let joined = joined.filter(|_| self.keep_wifi != Some(false))?;
+        let entry = match &joined.entry {
+            Ok(entry) => entry,
+            Err(why) => return Some(format!("the installed system won't know the Wi-Fi network {}: {why}", joined.ssid)),
+        };
+        let network = doc.as_object_mut()?.entry("network").or_insert_with(|| serde_json::json!({}));
+        let list = network.as_object_mut()?.entry("wifi").or_insert_with(|| serde_json::json!([])).as_array_mut()?;
+        // This is what works here, whatever the setup knew of it.
+        list.retain(|w| w["ssid"] != entry["ssid"]);
+        list.push(entry.clone());
+        Some(format!("the installed system joins the Wi-Fi network {} by itself", joined.ssid))
+    }
+
     /// The manifest this plan installs, from the picked one's text: the
     /// choices written in, then the survey answers filled in by the engine.
     /// The system keeps it with the answers beside the questions instead, so that
@@ -403,6 +425,35 @@ mod tests {
     }
 
     #[test]
+    fn the_wifi_goes_along_unless_its_not_wanted() {
+        let joined = |entry| JoinedWifi { ssid: "Home".into(), entry };
+        let home = joined(Ok(serde_json::json!({"ssid": "Home", "password": "correct horse"})));
+        let plan = |more: &str| serde_json::from_str::<InstallPlan>(&format!(r#"{{"disk":"/dev/vda","manifest":"x"{more}}}"#)).unwrap();
+        let written = |plan: &InstallPlan, raw: &str, joined: Option<&JoinedWifi>| {
+            let mut doc = plan.installed_manifest(raw, &[]).unwrap();
+            let said = plan.write_wifi_into(&mut doc, joined);
+            (doc["network"]["wifi"].clone(), said.unwrap_or_default(), doc)
+        };
+        let bare = r#"{"schema_version":"1.0.0"}"#;
+        let (wifi, said, doc) = written(&plan(""), bare, Some(&home));
+        assert_eq!(wifi, serde_json::json!([{"ssid": "Home", "password": "correct horse"}]));
+        assert!(said.contains("Home") && !said.contains("horse"), "{said}");
+        // Which brings what it takes to be online.
+        let m = manifest::load::load(&doc.to_string(), &Map::new(), false).unwrap().manifest;
+        manifest::install::check(&m).unwrap();
+        assert!(manifest::advice::warnings(&m).is_empty());
+
+        let theirs = r#"{"schema_version":"1.0.0","network":{"wifi":[{"ssid":"Work","password":"at the office"},{"ssid":"Home"}]}}"#;
+        let (wifi, ..) = written(&plan(""), theirs, Some(&home));
+        assert_eq!((&wifi[0]["ssid"], &wifi[1]["password"], wifi.as_array().unwrap().len()), (&"Work".into(), &"correct horse".into(), 2));
+
+        assert_eq!(written(&plan(r#","keep_wifi":false"#), bare, Some(&home)).0, Value::Null);
+        assert_eq!(written(&plan(""), bare, None).0, Value::Null);
+        let (wifi, said, _) = written(&plan(""), bare, Some(&joined(Err("it's an enterprise network".into()))));
+        assert!(wifi.is_null() && said.contains("enterprise"), "{said}");
+    }
+
+    #[test]
     fn a_misspelt_field_is_an_error() {
         let err = serde_json::from_str::<InstallPlan>(r#"{"disk":"/dev/vda","manifest":"x","hostnmae":"box"}"#);
         assert!(err.unwrap_err().to_string().contains("hostnmae"));
@@ -441,6 +492,7 @@ mod tests {
             answers: serde_json::json!({"editor": "helix", "system.timezone": "UTC"}).as_object().unwrap().clone(),
             secure_boot: None,
             mirror: None,
+            keep_wifi: None,
             follow: None,
         };
         let m = plan.installed_manifest(raw, &[]).unwrap();

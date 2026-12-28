@@ -171,7 +171,7 @@ the installer only writing the field into the staged manifest:
 | `run_post_install_script` | `post_install` |
 | `brand_system` (os-release, logo, fastfetch config) | Done: the engine's `branding` block, filled in by the base manifest (`assets/base.json`), which goes under every setup. |
 | `enable_emergency_recovery` | Done: the engine opens rescue mode when `users` locks root. |
-| `persist_network_config` (static IP) | a `network` block, which the engine doesn't have yet |
+| `persist_network_config` (static IP) | the `network` block, which has Wi-Fi (the installer writes the network it's on there) but no static IP or proxy yet |
 | `configure_updates` | Done: the engine is a package of its own, and `repos.custom` names its repository. See [Updates](#updates). |
 | `stage_desktop_app` | Done: System Snapshots is a package, and the base manifest asks for it. See [System Snapshots](#system-snapshots). |
 | `enable_dual_boot` (os-prober) | Done: the engine's `boot.other_systems`, which the installer sets when another system stays. See [Beside another system](#beside-another-system). |
@@ -441,7 +441,6 @@ not worked around here.
 
 | Gap | What happens until it's fixed | What the engine needs |
 |---|---|---|
-| **The installer's Wi-Fi stays behind.** The network joined on the live system isn't on the installed one. | After the reboot the person joins it again and retypes the password; without a desktop, on the command line. | A way for a manifest to name a Wi-Fi network, with its password kept out of the recorded manifest. |
 | **`"desktop": "river"` has no window manager.** River 0.5 is only the compositor; a separate program manages the windows (`man river`), and the recipe installs none. Read in its manual, not tried. | A setup has to bring one and start it from `~/.config/river/init`. | A window manager in the recipe, or River taken out of the list. |
 
 ### Updates

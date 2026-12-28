@@ -443,6 +443,41 @@ def offline(gui):
     gui.page("Choose a setup")
 
 
+def wifi(gui):
+    """The network this computer is on goes along, unless it's not wanted."""
+    install_goes("ok")
+    Path("/tmp/on-wifi").write_text("Home & Garden")
+    Path("/var/lib/iwd").mkdir(parents=True)
+    Path("/var/lib/iwd/=486f6d6520262047617264656e.psk").write_text("[Security]\nPassphrase=correct\\\\horse\n")
+    to_review_every_question(gui)
+    offline = "will be offline"
+    gui.says("Join Home & Garden by itself")
+    gui.button("The manifest that will be installed")
+    time.sleep(0.5)
+    gui.shot("review")
+    shown = gui.everything_said()
+    if '"ssid": "Home & Garden"' not in shown or "horse" in shown:
+        raise Failed("the manifest on the review page doesn't have the network, or shows its password")
+    if offline in shown:
+        raise Failed("the review says it will be offline, with a network to join")
+    gui.switch("Join Home & Garden by itself")
+    gui.says(offline)
+    gui.shot("without")
+    if '"ssid"' in gui.everything_said():
+        raise Failed("the manifest still has the network")
+    gui.switch("Join Home & Garden by itself")
+    gui.wait_for("the network to be back", lambda: '"ssid"' in gui.everything_said())
+    gui.erase()
+    gui.page("Installed")
+    if "keep_wifi" in plan():
+        raise Failed("the plan says something about Wi-Fi that nobody chose")
+    accepted()
+    if "joins the Wi-Fi network Home & Garden by itself" not in Path("/out/dry-run.log").read_text():
+        raise Failed("provision doesn't pass the network on")
+    if "horse" in Path("/out/dry-run.log").read_text():
+        raise Failed("provision shows the password")
+
+
 def failures(gui):
     """An install that fails says whether the disk was touched, and can be
     tried again."""
@@ -778,7 +813,7 @@ def main(name):
         if name.startswith("setup:"):
             setup(gui, name.removeprefix("setup:"))
         else:
-            {"everything": everything, "mistakes": mistakes, "offline": offline, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks, "elsewhere": elsewhere, "bases": bases, "snapshots-follow": snapshots_follow,
+            {"everything": everything, "mistakes": mistakes, "offline": offline, "wifi": wifi, "failures": failures, "no-disk": no_disk, "beside": beside, "asks": asks, "elsewhere": elsewhere, "bases": bases, "snapshots-follow": snapshots_follow,
              "answers": answers, "points": points, "snapshots": snapshots, "snapshots-wrong": snapshots_wrong}[name](gui)
         if cage.poll() is not None:
             raise Failed(f"{program} closed by itself")
