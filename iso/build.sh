@@ -307,6 +307,9 @@ mkarchiso -v -C "$here/cache/pacman.conf" -w "$work" -o "$out" "$profile"
 # own, and stays with them.
 owner="$(stat -c %U "$repo")"
 keys="${MANIFEST_ISO_KEYS:-$(getent passwd "$owner" | cut -d: -f6)/.local/share/manifest-os/iso-key}"
+# Made as them: made by root, the folder around it would be root's too, and Windows
+# apps, which are kept in there, couldn't be set up.
+sudo -u "$owner" mkdir -p -m 700 "$keys" 2>/dev/null || true
 "$profile/airootfs/usr/local/bin/manifest" secure-boot fetch "$here/cache/shim"
 "$here/sign.sh" "$out/$(ls -t "$out" | grep -m1 '\.iso$')" "$here/cache/shim" "$keys"
 chown -R "$owner:" "$keys"
