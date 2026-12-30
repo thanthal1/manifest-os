@@ -65,6 +65,31 @@ that on the new release. If it passes, delete `etcfs-double-close.patch`.
 '{"filesystem":"btrfs"}'` passes without it.
 Otherwise update the commit in `bedrock/build.sh`.
 
+### Publishing an ISO: its source code goes with it
+
+Most of what's on the ISO is other projects' software, and the GPL lets us share
+that only if we offer its source code too: of exactly those versions, next to
+the ISO, for as long as the ISO is there. So before a release:
+
+```bash
+iso/sources.py iso/out/manifestos-VERSION-x86_64.iso
+```
+
+That reads from the ISO what's on it, and writes `manifestos-VERSION-x86_64-sources-*.tar`
+and `-sources.txt` to `iso/out/`. Attach all of them to the same GitHub release as
+the ISO. If it can't get something, it says what and writes nothing: don't publish
+the ISO until it can. The first run downloads several GB, and later ones what
+changed. It doesn't need root.
+
+Say so in the release's text, too:
+
+> The source code of the software on this ISO is in the `-sources-*.tar` files
+> below. `-sources.txt` lists what's in them.
+
+When you take an ISO down, its source can go too. When you move to a new Bedrock
+release, update `bedrock/sources.json` as well: `sources.py` stops if it's for
+another version.
+
 ## The install flow
 
 `manifest-os provision <manifest> --disk /dev/sdX --user NAME --password PW`:

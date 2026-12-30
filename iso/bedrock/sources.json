@@ -1,0 +1,20 @@
+{
+  "about": "What the programs in Bedrock's own release are built from, for iso/sources.py. Its Makefile takes the newest tag of most of these at the time of the build, so these are the newest of 2026-01-12, when 0.7.31 was built. The versions of busybox, kmod, lvm2, curl, openssl and zstd are also in the programs, and are these. The four programs we rebuild use the commits in build.sh.",
+  "version": "0.7.31",
+  "parts": [
+    {"name": "attr", "url": "https://git.savannah.nongnu.org/git/attr.git", "tag": "v2.5.2", "commit": "ee80fdbc11c351fe96bc54a20c2893dde7df8845"},
+    {"name": "busybox", "url": "https://git.busybox.net/busybox", "tag": "1_37_0", "commit": "be7d1b7b1701d225379bc1665487ed0871b592a5"},
+    {"name": "curl", "url": "https://github.com/curl/curl.git", "tag": "curl-7_88_1", "commit": "046209e561b7e9b5aab1aef7daebf29ee6e6e8c7"},
+    {"name": "kmod", "url": "https://git.kernel.org/pub/scm/utils/kernel/kmod/kmod.git", "tag": "v34.2", "commit": "13330c958deef15c227a9c83d8ba72106152fd7f"},
+    {"name": "libaio", "url": "https://pagure.io/libaio.git", "tag": "libaio-0.3.113", "commit": "1b18bfafc6a2f7b9fa2c6be77a95afed8b7be448"},
+    {"name": "libcap", "url": "https://git.kernel.org/pub/scm/libs/libcap/libcap.git", "tag": "libcap-2.77", "commit": "3b2513a1ba696f01d31edfa93f35c30b379cc70e"},
+    {"name": "lvm2", "url": "https://sourceware.org/git/lvm2.git", "tag": "v2_03_34", "commit": "f6abf8abe2bf8493806ed549e92fcc8d41ed8dfb"},
+    {"name": "netselect", "url": "https://github.com/apenwarr/netselect.git", "commit": "6ed9497995c5e7ef16f7a740d6448e364bd9194a"},
+    {"name": "openssl", "url": "https://github.com/openssl/openssl.git", "tag": "OpenSSL_1_1_1w", "commit": "e04bd3433fd84e1861bf258ea37928d9845e6a86"},
+    {"name": "uthash", "url": "https://github.com/troydhanson/uthash.git", "tag": "v2.3.0", "commit": "e493aa90a2833b4655927598f169c31cfcdf7861"},
+    {"name": "util-linux", "url": "https://git.kernel.org/pub/scm/utils/util-linux/util-linux.git", "tag": "v2.41.3", "commit": "5305e6c70b274f679329b79c0e1ef5a07e9dc1a6"},
+    {"name": "xz", "url": "https://git.tukaani.org/xz.git", "tag": "v5.4.6", "commit": "6e8732c5a317a349986a4078718f1d95b67072c5"},
+    {"name": "zlib", "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz", "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"},
+    {"name": "zstd", "url": "https://github.com/facebook/zstd.git", "tag": "v1.5.7", "commit": "f8745da6ff1ad1e7bab384bd1f9d742439278e99"}
+  ]
+}

@@ -330,3 +330,4 @@ if command -v unsquashfs &>/dev/null && [[ -f "$iso_file" ]]; then
     rm -rf "$_m" "$_x"
 fi
 echo "ISO written to: $out"
+[[ -n ${QUICK_ISO:-} ]] || echo "Before you publish it, collect the source code that has to go with it: iso/sources.py $iso_file"
