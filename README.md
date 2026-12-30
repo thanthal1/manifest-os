@@ -201,5 +201,6 @@ That rewrites `Cargo.lock` to point at the local path. Don't commit that: a plai
 
 ## License
 
-MIT. Bedrock Linux, which the ISO downloads and runs, is GPL-2.0 and is not
-part of this repository.
+MIT. Bedrock Linux, which is on the ISO, is GPL-2.0 and is not part of this
+repository. The ISO also has other projects' software, each under its own
+license. How its source code is published: [iso/README.md](iso/README.md#publishing-an-iso-its-source-code-goes-with-it).
