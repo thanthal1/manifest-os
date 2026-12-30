@@ -71,11 +71,18 @@ Otherwise update the commit in `bedrock/build.sh`.
 
 1. **Live environment** — internet check, clock, mirrors, keyring; the manifest
    and the Bedrock installer are checked before the disk is touched
-2. **Disk** — erase it: an ESP plus an ext4 root on UEFI, one ext4 root on BIOS
-3. **Base** — `pacstrap` a minimal Arch
-4. **Manifest** — the account, hostname and a default GRUB bootloader are
+2. **Disk** — at least 20 GB. Erase it, or make room beside the system that
+   stays. On UEFI that's an ESP plus the root: btrfs when nothing else stays and
+   the setup asks for restore points, as Manifest OS's base manifest does, and
+   otherwise ext4, or XFS if the setup asks for it. On BIOS there's no btrfs. A
+   person can choose another filesystem, encryption, a separate `/home` and swap
+   ([`src/storage.rs`](../src/storage.rs))
+3. **Base** — `pacstrap` a minimal Arch, or the smallest system of another base
+4. **Manifest** — the account, hostname, the disk's layout and a bootloader are
    written into the manifest as fields, then `manifest install` runs inside the
-   new root
+   new root. With btrfs the bootloader is systemd-boot, whatever the manifest
+   says, as Bedrock and GRUB don't go together there. Otherwise it's mostly the
+   manifest's own, or GRUB if it names none ([`src/plan.rs`](../src/plan.rs))
 5. **Bedrock** — the finished root is hijacked into Bedrock Linux (the Arch
    install becomes the `arch` stratum); the first boot completes the conversion
 6. **Boot order** — on UEFI, the new system becomes the default boot entry
