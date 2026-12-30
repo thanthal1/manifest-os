@@ -11,7 +11,7 @@
 #   5. print PASS or FAIL
 #
 #   scripts/vm-test.sh [--bios] [--no-build | --no-iso] [--manifest FILE] [--storage JSON]
-#                      [--base debian|ubuntu|fedora|opensuse] [--beside windows|linux] [--secure-boot] [--engine DIR] [--fresh] [--keep] [--profile]
+#                      [--base debian|ubuntu|fedora|opensuse] [--beside windows|linux] [--secure-boot] [--wifi] [--engine DIR] [--fresh] [--keep] [--profile]
 #
 #   --bios          legacy BIOS instead of UEFI
 #   --no-build      reuse the newest ISO in iso/out/
@@ -32,6 +32,9 @@
 #   --secure-boot   install with Secure Boot off and the plan's `secure_boot`, then
 #                   turn it on: the key is approved on the blue screen, with the
 #                   code the installer gave, and everything after starts that way
+#   --wifi          the VM has simulated Wi-Fi and nothing else: the live system
+#                   joins it, and the installed one has to by itself
+#                   (scripts/vm-test/air.sh)
 #   --engine DIR    build with the engine in DIR instead of the pinned one, to
 #                   test an engine change before pushing it
 #   --fresh         download every package. Otherwise they come from
@@ -58,6 +61,7 @@ engine=""
 beside=""
 base=arch
 secure=0
+wifi=0
 profile=0
 cache="$repo/audit-results/pkg-cache"
 while (($#)); do
@@ -70,11 +74,12 @@ while (($#)); do
         --base) base="$2"; shift ;;
         --beside) beside="$2"; shift ;;
         --secure-boot) secure=1 ;;
+        --wifi) wifi=1 ;;
         --engine) engine="$(realpath "$2")"; shift ;;
         --fresh) cache="" ;;
         --keep) keep=1 ;;
         --profile) profile=1 ;;
-        -h | --help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -102,6 +107,15 @@ esac
 if ((secure)); then
     [[ $firmware == uefi ]] || { echo "--secure-boot needs UEFI" >&2; exit 2; }
     echo '"secure_boot": true,' >"$out/http/secure-boot"
+fi
+if ((wifi)); then
+    # With what has to be escaped in one place or another.
+    ssid='Café; 5' wifi_password=' two\horse battery "5"'
+    printf '%s' "$ssid" >"$out/http/wifi-name"
+    printf '%s\n' "$wifi_password" >"$out/http/wifi-password"
+    python3 -I -c 'import hashlib,sys; print(hashlib.pbkdf2_hmac("sha1", sys.argv[2].encode(), sys.argv[1].encode(), 4096, 32).hex())' \
+        "$ssid" "$wifi_password" >"$out/http/wifi-key"
+    cp "$here/air.sh" "$out/http/"
 fi
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n  logs: %s\n' "$*" "$out" >&2; exit 1; }
@@ -175,8 +189,11 @@ if [[ $firmware == uefi ]]; then
     cp "$vars" "$out/vars.fd"
     fw=("${machine[@]}" -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd")
 fi
+# The simulated radios can't pass on what virtio's card receives: there's no room
+# in it for the encryption.
+((wifi)) && card=e1000e || card=virtio-net-pci
 qemu=(qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -display none
-      -nic user,model=virtio-net-pci "${fw[@]}"
+      -nic "user,model=$card" "${fw[@]}"
       -drive "file=$out/disk.raw,if=none,id=target,format=raw"
       -device virtio-blk-pci,drive=target,serial=manifest-target)
 if [[ -n $cache ]]; then
@@ -189,7 +206,7 @@ fi
 # downloaded. Older lists name versions that mirrors no longer have.
 if [[ -n $cache ]]; then
     for name in core extra multilib; do
-        list="$(find "$repo/audit-results/pkg-cache-state" -name "$name.db" -mtime -3 -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
+        list="$(find "$repo/audit-results/pkg-cache-state" -name "$name.db" -mtime -3 -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2- || true)" # there's no folder before the first run of it
         [[ -n $list ]] || continue
         mkdir -p "$out/http/mirror/$name/os/x86_64"
         cp "$list" "$out/http/mirror/$name/os/x86_64/$name.db"
@@ -277,8 +294,8 @@ run_vm() {
 cp "$here/run.sh" "$out/http/run.sh"
 ((!profile)) || cp "$here/profile.py" "$out/http/profile.py"
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" "$base" <<'PY'
-import json, sys
+python3 -I - "$here/manifest.json" "$manifest" "$out/http/manifest.json" "$port" "$base" "$out/http" <<'PY'
+import json, pathlib, shlex, sys
 base = sys.argv[5]
 test, setup = (json.load(open(p)) for p in sys.argv[1:3])
 if test != setup:
@@ -298,6 +315,19 @@ for s in strata:
 # What a setup needs of Arch elsewhere comes through serve.py too.
 if base != "arch" and test != setup and not any(s["name"] == "arch" for s in strata):
     strata.append({"name": "arch", "distro": "arch", "mirror": f"http://10.0.2.2:{sys.argv[4]}/arch"})
+# The access point is in the VM, so the installed system has to run it too.
+served = pathlib.Path(sys.argv[6])
+if (served / "air.sh").exists():
+    name, key = ((served / f"wifi-{what}").read_text().strip() for what in ("name", "key"))
+    setup.setdefault("packages", []).append("iw")
+    setup["files"] += [
+        {"path": "/usr/local/bin/vm-air", "mode": "755", "content": (served / "air.sh").read_text()},
+        {"path": "/etc/vm-air", "mode": "600", "content": f"NAME={shlex.quote(name)}\nKEY={key}\n"},
+        {"path": "/etc/systemd/system/vm-air.service", "content": "[Unit]\nDescription=The test VM's access point\n"
+         "Before=network-pre.target NetworkManager.service\nWants=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+         "ExecStart=/bin/sh -c '. /etc/vm-air; exec /usr/local/bin/vm-air up \"$$NAME\" \"$$KEY\"'\n\n[Install]\nWantedBy=multi-user.target\n"},
+    ]
+    setup["services"]["system"].append("vm-air.service")
 json.dump(setup, open(sys.argv[3], "w"), indent=2)
 PY
 # The base is the plan's to say, as the installer does: the engine then puts the
@@ -350,6 +380,12 @@ for bad in missing.json refused.json typo.json; do
         fail "a manifest that can't be installed wasn't refused before the disk: $(grep "^REFUSED $bad" <<<"$log" || echo "no report for $bad")"
 done
 grep -q '^PASSWORD_LEFT=$' <<<"$log" || fail "the account's password is on the disk: $(grep '^PASSWORD_LEFT=' <<<"$log")"
+if ((wifi)); then
+    grep -q '^WIFI joined; ways out: wlan[0-9]* *$' <<<"$log" || fail "the live system isn't on Wi-Fi alone: $(grep '^WIFI ' <<<"$log" || echo "no report")"
+    grep -Eq '^WIFI_LEFT=/mnt/etc/NetworkManager/system-connections/[^ ]* *$' <<<"$log" ||
+        fail "the Wi-Fi password isn't in one place on the disk: $(grep '^WIFI_LEFT=' <<<"$log")"
+    ! grep -aq 'horse battery' "$out/install.log" || fail "the install log contains the Wi-Fi password"
+fi
 grep -q '^STAGE_LEFT=$' <<<"$log" || fail "the staged manifest was left behind: $(grep '^STAGE_LEFT=' <<<"$log")"
 [[ $firmware != uefi ]] || grep -Eq 'made boot entry [0-9A-F]{4} the UEFI default' <<<"$log" ||
     fail "the computer has no boot entry that starts the new system"
@@ -431,6 +467,13 @@ grep -Eq '^check keyboard=gb (KEYMAP=uk|console="gb")$' <<<"$report" || problems
 grep -q '^check not-theirs=0$' <<<"$report" || problems+=("files in the account's home belong to someone else")
 grep -q '^check homes=tester $' <<<"$report" || problems+=("/home has someone else's folder")
 grep -Eq '^check login-screen=(none|ok .*)$' <<<"$report" || problems+=("the login screen isn't installed")
+if ((wifi)); then
+    grep -qxF "check wifi=wifi:connected:$ssid " <<<"$report" || problems+=("the installed system didn't join the Wi-Fi by itself")
+    grep -Eq '^check ways-out=wlan[0-9]+ $' <<<"$report" || problems+=("the installed system has another way out than Wi-Fi")
+    grep -q '^check wifi-file=600 root $' <<<"$report" || problems+=("others can read the Wi-Fi password")
+    grep -qF "\"ssid\":\"${ssid// /}\"" <<<"$(grep '^check wifi-recorded=' <<<"$report")" || problems+=("the Wi-Fi network isn't in the recorded manifest")
+    grep -q '^check wifi-in-history=0$' <<<"$report" || problems+=("the Wi-Fi password is in the recorded manifests")
+fi
 if [[ $beside == linux ]]; then
     grep -q '^check boot-menu=.*Neighbour Linux 1' <<<"$report" || problems+=("the other Linux isn't in the boot menu")
 fi

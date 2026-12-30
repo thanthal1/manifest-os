@@ -32,6 +32,23 @@ if packages="$(curl -fsS "$base/engine-packages" 2>/dev/null)"; then
     done
 fi
 
+# With --wifi, that's the only way out from here on.
+if curl -fsS "$base/air.sh" -o /tmp/air.sh 2>/dev/null; then
+    for what in name key password; do curl -fsS "$base/wifi-$what" -o "/run/wifi-$what"; done
+    # It would take both radios for itself.
+    systemctl stop iwd
+    bash /tmp/air.sh up "$(cat /run/wifi-name)" "$(cat /run/wifi-key)"
+    systemctl start iwd
+    for _ in $(seq 10); do
+        said="$(manifest-os wifi connect "$(cat /run/wifi-name)" --passphrase-stdin 2>&1 </run/wifi-password)" && break
+        sleep 1
+    done
+    echo "$said"
+    for _ in $(seq 30); do curl -fsS -m 2 -o /dev/null "$base/manifest.json" && break; sleep 1; done
+    echo "WIFI $(iwctl station list | grep -q ' connected' && echo joined || echo not joined); ways out: $(ip -o route show default | sed 's/.* dev \([^ ]*\).*/\1/' | sort -u | tr '\n' ' ')"
+    rm -f /run/wifi-password
+fi
+
 # Packages kept from earlier tests, unless vm-test.sh ran with --fresh. The
 # installer copies what's in the live system's cache into the new system's.
 # What vm-test.sh's mirror serves needn't be there, and copying it all takes
@@ -135,6 +152,7 @@ else
 fi
 # The account's password must be nowhere on the new disk but, hashed, in shadow.
 echo "PASSWORD_LEFT=$(grep -rlsF --exclude-dir=pkg --exclude-dir=archives test1234 /mnt/{etc,var,root,home,boot,tmp} | tr '\n' ' ')"
+[[ ! -e /run/wifi-name ]] || echo "WIFI_LEFT=$(grep -rlsF --exclude-dir=pkg --exclude-dir=archives 'horse battery' /mnt/{etc,var,root,home,boot,tmp} | tr '\n' ' ')"
 echo "STAGE_LEFT=$(ls -d /run/manifest-os-stage /mnt/etc/manifest-install.json /mnt/etc/manifest-answers.json 2>/dev/null | tr '\n' ' ')"
 echo "INSTALL_EXIT=$rc"
 sync
