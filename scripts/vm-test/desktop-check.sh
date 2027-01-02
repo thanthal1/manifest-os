@@ -67,6 +67,22 @@ if have secret-tool; then
         && [ "$(timeout 10 secret-tool lookup manifest check 2>/dev/null)" = hush ] && pass saved-passwords || fail saved-passwords "the keyring is locked or missing"
     timeout 5 secret-tool clear manifest check 2>/dev/null
 else fail saved-passwords "no secret-tool"; fi
+# As a KDE app does, in one connection: the wallet closes when the app is gone.
+if have kwalletd6 && python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+    said="$(timeout 20 python3 - 2>&1 <<'PY'
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(method, kinds, *values):
+    return bus.call_sync("org.kde.kwalletd6", "/modules/kwalletd6", "org.kde.KWallet", method,
+                         GLib.Variant(kinds, values) if kinds else None, None, 0, 15000, None).unpack()[0]
+wallet = call("open", "(sxs)", call("networkWallet", None), 0, "check")
+call("writePassword", "(issss)", wallet, "Passwords", "manifest-check", "hush", "check")
+print(call("readPassword", "(isss)", wallet, "Passwords", "manifest-check", "check"))
+call("removeEntry", "(isss)", wallet, "Passwords", "manifest-check", "check")
+PY
+)"
+    [ "$said" = hush ] && pass saved-passwords-of-kde-apps || fail saved-passwords-of-kde-apps "$(tail -n1 <<<"$said")"
+fi
 for dir in DOWNLOAD DOCUMENTS PICTURES; do
     d="$(xdg-user-dir $dir)"; [ "$d" != "$HOME" ] && [ -d "$d" ] && pass "folder-$dir" || fail "folder-$dir" "$d"
 done

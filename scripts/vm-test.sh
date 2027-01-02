@@ -441,7 +441,7 @@ case "$base" in debian | ubuntu) its=/etc/apt ;; fedora) its=/etc/yum.repos.d ;;
 grep -q "^check base=$its \$" <<<"$report" || problems+=("something of another distro is on it")
 grep -q '^check from-alpine=1 alpine 0 inactive$' <<<"$report" || problems+=("the package from Alpine didn't arrive")
 grep -Eq '^check from-arch=(none|[1-9][0-9]* of [0-9]+ yes)$' <<<"$report" || problems+=("a package from Arch didn't arrive, or programs can't see its fonts")
-! grep -q '^check keyring=.*:asks' <<<"$report" || problems+=("the first login would ask for a password for the keyring")
+! grep -q '^check keyring=.*:asks' <<<"$report" || problems+=("a keyring is not opened at login, so saving a password there asks for one or fails")
 grep -q '^check user=yes' <<<"$report" || problems+=("the account is missing")
 grep -q '^check hostname=vmtest$' <<<"$report" || problems+=("the hostname wasn't applied")
 grep -q '^check full-name=Test User$' <<<"$report" || problems+=("the account's full name wasn't applied")
