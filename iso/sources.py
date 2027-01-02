@@ -102,6 +102,8 @@ ELSEWHERE = [
     (r"https://github\.com/dcantrell/pyparted/releases/download/v3\.13\.0/(pyparted-3\.13\.0\.tar\.gz)",
      r"https://src.fedoraproject.org/repo/pkgs/pyparted/\1/sha512/a9162afdbee48de5474de98ae8c08df028d485e122fcafae8421dddd47c9ed00"
      r"d8dd9f40d854b14d4582483d8ea3469128a912491371385e4f18a0dbbbafbfd5/\1"),
+    # Gone from its author's page, and from where we looked besides: kept here.
+    (r"https://people\.redhat\.com/~heinzm/sw/dmraid/src/(dmraid-1\.0\.0\.rc16-3\.tar\.bz2)", rf"file://{HERE}/gone/\1"),
 ]
 # Repositories without a commit that a build script gets and then doesn't use.
 UNUSED = {
