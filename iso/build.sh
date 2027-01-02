@@ -332,5 +332,8 @@ if command -v unsquashfs &>/dev/null && [[ -f "$iso_file" ]]; then
     fi
     rm -rf "$_m" "$_x"
 fi
+# iso/sources.py runs as the builder, and writes here.
+mkdir -p "$here/cache/sources"
+chown "$owner:" "$out" "$here/cache/sources"
 echo "ISO written to: $out"
 [[ -n ${QUICK_ISO:-} ]] || echo "Before you publish it, collect the source code that has to go with it: iso/sources.py $iso_file"
